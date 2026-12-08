@@ -797,7 +797,7 @@ window.ADN_SB={
    window.__sbRpc=rpc;
    const cache={},subs={};DUR.forEach(c=>{cache[c]=new Map();subs[c]=[]});
    async function load(c){let from=0,all=[];
-    for(;;){const{data,error}=await sb.from('docs').select('id,data,has_pin').eq('coll',c).range(from,from+999);if(error)throw error;all=all.concat(data||[]);if(!data||data.length<1000)break;from+=1000}
+    for(;;){const{data,error}=await sb.from('docs').select('id,data,has_pin').eq('coll',c).order('id').range(from,from+999);if(error)throw error;all=all.concat(data||[]);if(!data||data.length<1000)break;from+=1000}
     cache[c]=new Map(all.map(r=>[r.id,{d:r.data||{},h:!!r.has_pin}]))}
    await withTimeout(Promise.all(DUR.map(load)),10000,'load');
    const view=v=>v.h?Object.assign({},v.d,{pin:'*'}):Object.assign({},v.d);
@@ -856,7 +856,7 @@ async function firstTok(coll,id){if(window.__sbOn){try{await window.__sbAuth.fir
 const subjects=()=>[...new Set(teachers.flatMap(t=>[t.subject].concat(t.more||[])).filter(Boolean))];
 const tch=()=>teachers.find(x=>sess&&x.id==sess.id)||(sess&&sess.pending?rawT.find(x=>x.id==sess.id):null)||(sess&&sess.dev?{name:'Developer',subject:''}:{name:'Teacher',subject:''});
 const isDevC=()=>!!sess&&!!sess.dev&&sess.id=='_dev';
-const mine=()=>exams.filter(e=>sess&&(e.tid==sess.id||(e.demo===true&&sess.role=='t')));
+const mine=()=>{if(!sess)return[];const n=x=>String(x||'').trim().toLowerCase(),t=sess.role=='t'?tch():null,subs=t?[t.subject].concat(t.more||[]).map(n).filter(Boolean):[];return exams.filter(e=>e.tid==sess.id||(sess.role=='t'&&(e.demo===true||subs.includes(n(e.subject)))))};
 function cur(){if(!sess)return null;if(sess.role=='t')return asStu?((sess.vs&&students.find(x=>x.id==sess.vs))||{id:'_prev',name:'Preview student',subjects:[tch().subject]}):null;return students.find(x=>x.id==sess.id)||(sess.pending?rawS.find(x=>x.id==sess.id):null)||null}
 const myExams=()=>{const m=cur();return m?exams.filter(e=>e.demo===true||(m.subjects||[]).includes(e.subject)):[]};
 const ls={get(k){try{return JSON.parse(localStorage.getItem(k)||'null')}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
@@ -1348,7 +1348,7 @@ document.addEventListener('input',ev=>{
  if(ev.target.dataset&&ev.target.dataset.w!=null&&S.v=='take'){S.ans[+ev.target.dataset.w]=ev.target.value;clearTimeout(window._lw);window._lw=setTimeout(liveW,1500);const n=S.ans.filter(ansd).length,b=document.querySelector('.bar b'),u=document.querySelector('.bar .pr u');if(b)b.textContent=n+'/'+S.e.qs.length;if(u)u.style.width=n/S.e.qs.length*100+'%';return}
  if(ev.target.dataset&&ev.target.dataset.rp){S.rv=S.rv||{};S.rv[ev.target.dataset.rp]=ev.target.value;return}
  const t=ev.target,k=t.dataset.i;if(!k||S.v!='build')return;const d=S.d;
- if(k=='title')d.title=t.value;else if(k=='mins')d.mins=t.value;else if(k=='subj')d.subj=t.value;else if(k=='q')d.qs[+t.dataset.q].q=t.value;
+ if(k=='title')d.title=t.value;else if(k=='mins')d.mins=t.value;else if(k=='subj')d.subj=t.value;else if(k=='start')d.start=t.value;else if(k=='end')d.end=t.value;else if(k=='lobby')d.lobby=t.value;else if(k=='q')d.qs[+t.dataset.q].q=t.value;
 });
 addEventListener('pointerdown',function(e){var t=e.target.closest&&e.target.closest('.seg2,#mth');if(t){var r=t.getBoundingClientRect();window._thp={x:e.clientX||r.left+r.width/2,y:e.clientY||r.top+r.height/2}}},true);
 (function(){const _s=setTheme,d=document.documentElement;
@@ -2689,6 +2689,7 @@ ${ans(q,i,'Model answer (students see it after they submit)')}
 ${q.k.map((p,j)=>`<div style="display:grid;grid-template-columns:70px 1fr;gap:8px;margin-bottom:10px;padding:10px;border:1px solid var(--line);border-radius:12px"><input type="number" min="1" max="20" value="${esc(p.m)}" data-f="pm" data-q="${i}" data-p="${j}" aria-label="Marks" title="Marks"><input value="${esc(p.w)}" placeholder="Keywords, separated by commas e.g. abortion, murder, kill" data-f="pw" data-q="${i}" data-p="${j}"><span></span><div style="display:flex;gap:8px"><input value="${esc(p.x)}" placeholder="What this point says, e.g. They avoid taking life" data-f="px" data-q="${i}" data-p="${j}">${q.k.length>1?`<button class="sm d" data-sxa="rmp" data-q="${i}" data-p="${j}" style="flex:none">✕</button>`:''}</div></div>`).join('')}
 <button class="sm" data-sxa="addp" data-q="${i}">+ Add marking point</button></div>`).join('');
  return`<h1>New exam</h1><p class="sub">${esc([tch().subject].concat(tch().more||[]).filter(Boolean).join(' / '))} exam. Type your questions in the Questions tab. Answers and marks are in the Marking scheme tab. Students explain in their own words and the system marks every point.</p><div class="nxt" role="tablist">${tb('q','Questions')}${tb('m','Marking scheme')}</div><div class="card"><label style="margin-top:0">Exam title</label><input id="bt" value="${esc(d.title)}" placeholder="e.g. Form 3 CRE, End of term" maxlength="80" data-i="title"><label>Time limit in minutes (leave empty for none)</label><input id="bm" type="number" min="1" value="${esc(d.mins)}" data-i="mins" inputmode="numeric">${(tch().more||[]).length?`<label>Subject</label><select data-i="subj">${[tch().subject].concat(tch().more).filter(Boolean).map(x=>`<option${(d.subj||tch().subject)==x?' selected':''}>${esc(x)}</option>`).join('')}</select>`:''}</div>
+<div class="card"><h2 style="margin:0 0 4px;font-size:18px">Strict exam schedule</h2><p class="mu" style="margin:0 0 10px">Set when students may start and the exact deadline. The exam closes automatically at the end time unless you extend it.</p><div class="eqg"><div><label style="margin-top:0">Opens at (date and time)</label><input type="datetime-local" data-i="start" value="${esc(d.start||'')}"></div><div><label style="margin-top:0">Closes at (date and time)</label><input type="datetime-local" data-i="end" value="${esc(d.end||'')}"></div></div><label>Waiting room opens early by</label><select data-i="lobby"><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="20" selected>20 minutes</option><option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option></select><p class="mu" style="margin:8px 0 0">Times are entered in East Africa Time (EAT, UTC+3).</p></div>
 ${mk?mtab():qtab()}<div class="err" id="er">${esc(d.err||'')}</div><div class="row"><button class="g" data-a="home">Cancel</button><button class="p g" data-a="save">Save exam</button></div>`};
 const css=document.createElement('style');css.textContent=`main .nxt{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;margin-bottom:12px;border-radius:16px;border:1px solid var(--line);background:var(--sf)}
 main .nxt button{height:42px;border:0;border-radius:12px;background:transparent;box-shadow:none;color:var(--mut);font-weight:700}
@@ -2719,7 +2720,7 @@ save=async function(){const d=S.d;d.err='';const er=m=>{const t=/keyword/.test(m
   qs.push({q:q.q.trim(),t:'w',mo:q.mo.trim()||'See the marking points.',k})}
  try{__mx.buildFinish(qs,d)}catch(_x){}
  const id='e'+Date.now().toString(36),m=parseInt(d.mins,10);
- try{await db.collection('exams').doc(id).set({title:d.title.trim(),mins:m>0?m:0,open:true,ts:Date.now(),tid:sess.id,subject:d.subj||tch().subject,qs});S={v:'home'};draw()}catch(x){er('Could not save. You may not have permission to create exams.')}};
+ try{var stms=d.start?window.__adnParseEAT(d.start):0,enms=d.end?window.__adnParseEAT(d.end):0;if((stms&&!enms)||(!stms&&enms)|| (stms&&enms&&enms<=stms))return er('Choose a valid start and end time. The end must be after the start.');var dur=stms&&enms?Math.max(1,Math.ceil((enms-stms)/60000)):(m>0?m:0);await db.collection('exams').doc(id).set({title:d.title.trim(),mins:dur,open:true,ts:Date.now(),tid:sess.id,subject:d.subj||tch().subject,qs,start:stms||0,end:enms||0,lobby:Math.max(0,parseInt(d.lobby,10)||20),strict:!!(stms&&enms),paused:false,stopped:false});S={v:'home'};draw()}catch(x){er('Could not save. You may not have permission to create exams.')}};
 })();
 </script>
 <script>/* ===== exam rules as a pop-up ===== */
@@ -2806,31 +2807,80 @@ draw=function(){_d.apply(this,arguments);
   prev=cur}catch(e){}};
 })();
 </script>
-<script>/* teacher can change an exam's time limit later; students who have not started get the new time */
+<script>/* teacher schedules an exam using real-world opening and closing times */
 (function(){
 const toast=m=>{let d=document.getElementById('tmtoast');if(!d){d=document.createElement('div');d.id='tmtoast';d.setAttribute('role','status');d.style.cssText='position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:9995;background:#17421c;color:#fff;padding:12px 18px;border-radius:14px;font-weight:600;font-size:14px;box-shadow:0 10px 30px rgba(0,0,0,.3);max-width:90vw;text-align:center;transition:opacity .3s';document.body.appendChild(d)}d.textContent=m;d.style.opacity=1;clearTimeout(d._t);d._t=setTimeout(()=>{d.style.opacity=0},4500)};
-const taking=id=>live.filter(l=>l.exam==id&&Date.now()-l.ts<6e5&&l.st&&l.st.v=='take'&&l.st.end);
+const toInput=ms=>{if(!ms)return '';const d=new Date(ms+3*60*60*1000);return d.toISOString().slice(0,16)};
 function open(id){
- const e=exams.find(x=>x.id==id);if(!e)return;const n=taking(id).length,old=e.mins||0,dlg=document.createElement('div');dlg.className='sxpop';dlg.id='extm';
- dlg.innerHTML='<div class="card" style="max-width:400px"><h2 style="margin:0 0 4px">Time limit</h2><p class="mu" style="margin:0 0 14px">'+esc(e.title)+'. Now: '+(old?old+' minutes':'no time limit')+'. Students who have not started yet will get the new time.</p><label style="margin-top:0">Minutes (leave empty for no limit)</label><input id="extmin" type="number" min="1" max="600" value="'+(old||'')+'" inputmode="numeric">'+(old&&n?'<label style="display:flex;gap:10px;align-items:flex-start;margin-top:14px;font-weight:600"><input id="extall" type="checkbox" checked style="width:auto;margin-top:3px"><span>Also change the clock of the '+n+' student'+(n==1?'':'s')+' taking it now, by the same difference</span></label>':'')+'<div class="err" id="exter"></div><div class="acts"><button type="button" class="g" id="extx">Cancel</button><button type="button" class="p" id="extok">Save</button></div></div>';
- document.body.appendChild(dlg);const i=dlg.querySelector('#extmin'),close=()=>dlg.remove();i.focus();i.select();
- const save=async()=>{const raw=i.value.trim(),m=raw===''?0:parseInt(raw,10);if(raw!==''&&!(m>=1&&m<=600)){dlg.querySelector('#exter').textContent='Enter a number from 1 to 600, or leave it empty.';return}
-  const all=dlg.querySelector('#extall'),doAll=!!(all&&all.checked),list=taking(id);close();
-  try{await db.collection('exams').doc(id).update({mins:m});
-   if(doAll&&old&&m){const d=(m-old)*60;if(d)for(const l of list){try{await db.collection('timers').doc(l.sid+'_'+id).set({sid:l.sid,exam:id,tid:sess.id,extra:(window.tmExtra?tmExtra(l.sid,id):0)+d,ts:Date.now(),by:tch().name})}catch(x){}}}
-   toast('Time limit is now '+(m?m+' minutes':'none')+(doAll&&old&&m&&list.length&&m!==old?' · '+list.length+' student'+(list.length==1?'':'s')+' updated':''))}
-  catch(x){toast('Could not change the time. Please try again.')}};
- dlg.querySelector('#extok').onclick=save;dlg.querySelector('#extx').onclick=close;dlg.addEventListener('click',e=>{if(e.target===dlg)close()});i.addEventListener('keydown',e=>{if(e.key=='Enter')save();if(e.key=='Escape')close()})}
+ const e=exams.find(x=>x.id==id);if(!e)return;
+ const dlg=document.createElement('div');dlg.className='sxpop';dlg.id='extm';
+ dlg.innerHTML='<div class="card exm" role="dialog" aria-modal="true" aria-label="Exam schedule">'
+  +'<div class="exm-h"><span class="exm-ic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16" rx="3"/><path d="M3 9.5h18M8 3v3M16 3v3"/><circle cx="12" cy="15" r="2.4"/><path d="M12 14v1.2l.8.5"/></svg></span><div class="exm-t"><h2>Exam schedule</h2><p class="mu">'+esc(e.title)+'</p></div></div>'
+  +'<div class="exm-grid"><div class="exm-box"><div class="exm-lb"><i class="exm-dot on"></i>Opens</div><input type="date" id="exsd" aria-label="Opening date"><input type="time" id="exst" aria-label="Opening time"></div>'
+  +'<div class="exm-box"><div class="exm-lb"><i class="exm-dot off"></i>Closes</div><input type="date" id="exed" aria-label="Closing date"><input type="time" id="exet" aria-label="Closing time"></div></div>'
+  +'<div class="exm-lb" style="margin:14px 0 6px">Quick length</div><div class="exm-chips" id="exch"><button type="button" data-m="30">30 min</button><button type="button" data-m="45">45 min</button><button type="button" data-m="60">1 hour</button><button type="button" data-m="90">1 h 30</button><button type="button" data-m="120">2 hours</button><button type="button" data-m="150">2 h 30</button></div>'
+  +'<div class="exm-sum" id="exsum"></div>'
+  +'<p class="exm-note">All times are East Africa Time (EAT). Students cannot enter before the opening time. At the closing time, unfinished attempts are submitted automatically and nobody can continue.</p>'
+  +'<input id="extstart" type="hidden"><input id="extend" type="hidden"><input id="extlobby" type="hidden" value="0">'
+  +'<div id="exter" class="exm-er" role="alert"></div>'
+  +'<div class="exm-ft"><button type="button" class="g exm-rm" id="exrm">Remove schedule</button><span style="flex:1"></span><button type="button" class="g" id="extx">Cancel</button><button type="button" class="p" id="extok">Save schedule</button></div></div>';
+ if(!document.getElementById('exm-css')){const st0=document.createElement('style');st0.id='exm-css';st0.textContent='#extm .exm{max-width:520px;width:100%;max-height:92vh;overflow:auto;padding:22px}#extm .exm-h{display:flex;gap:14px;align-items:center;margin:0 0 18px}#extm .exm-ic{flex:none;width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--acc2,#e8f0e6);color:var(--acc,#357527)}#extm .exm-t{min-width:0}#extm .exm-t h2{margin:0;font-size:21px;line-height:1.2}#extm .exm-t p{margin:3px 0 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#extm .exm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}#extm .exm-box{border:1px solid var(--line,rgba(120,130,150,.3));border-radius:16px;padding:12px;display:flex;flex-direction:column;gap:8px;background:color-mix(in srgb,var(--ink,#15291a) 3%,transparent)}#extm .exm-box input{margin:0;width:100%;box-sizing:border-box;height:44px;font:inherit;font-weight:600}#extm .exm-lb{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mut,#6b7686);display:flex;align-items:center;gap:7px}#extm .exm-dot{width:9px;height:9px;border-radius:50%;display:inline-block}#extm .exm-dot.on{background:#2e9e4f}#extm .exm-dot.off{background:#d64545}#extm .exm-chips{display:flex;flex-wrap:wrap;gap:8px}#extm .exm-chips button{height:36px;padding:0 14px;border-radius:999px;border:1px solid var(--line,rgba(120,130,150,.35));background:transparent;color:inherit;font:600 13px inherit;font-family:inherit;cursor:pointer}#extm .exm-chips button:hover,#extm .exm-chips button.on{background:var(--acc,#357527);color:var(--onacc,#fff);border-color:var(--acc,#357527)}#extm .exm-sum{margin:16px 0 0;padding:14px 16px;border-radius:14px;background:var(--acc2,#e8f0e6);color:var(--ink,#15291a);font-size:14px;line-height:1.5}#extm .exm-sum b{font-weight:700}#extm .exm-sum.bad{background:#fdeaea;color:#a02525}#extm .exm-sum.none{background:color-mix(in srgb,var(--ink,#15291a) 6%,transparent);color:var(--mut,#6b7686)}#extm .exm-note{margin:12px 0 0;font-size:12.5px;line-height:1.5;color:var(--mut,#6b7686)}#extm .exm-er{margin:10px 0 0;color:#c0392b;font-size:13.5px;font-weight:600;min-height:0}#extm .exm-ft{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:18px}#extm .exm-ft button{height:44px;padding:0 18px}#extm .exm-rm{color:#c0392b}@media(max-width:480px){#extm .exm{padding:18px}#extm .exm-ft{flex-direction:column-reverse;align-items:stretch}#extm .exm-ft span{display:none}}';document.head.appendChild(st0)}
+ document.body.appendChild(dlg);
+ {const q=i=>dlg.querySelector(i),hs=q('#extstart'),he=q('#extend'),sd=q('#exsd'),stt=q('#exst'),ed=q('#exed'),et=q('#exet'),sum=q('#exsum');
+  const put=(ms,d,t)=>{const v=toInput(ms);d.value=v?v.slice(0,10):'';t.value=v?v.slice(11,16):''};
+  put(+e.start||0,sd,stt);put(+e.end||0,ed,et);
+  const fm=ms=>new Date(ms).toLocaleString('en-KE',{timeZone:'Africa/Nairobi',weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
+  const dur=m=>{const h=Math.floor(m/60),r=m%60;return(h?h+' h':'')+(h&&r?' ':'')+(r?r+' min':'')};
+  const refresh=()=>{hs.value=sd.value&&stt.value?sd.value+'T'+stt.value:'';he.value=ed.value&&et.value?ed.value+'T'+et.value:'';
+   const a=hs.value?window.__adnParseEAT(hs.value):NaN,b=he.value?window.__adnParseEAT(he.value):NaN;
+   qa('#exch button').forEach(x=>x.classList.toggle('on',isFinite(a)&&isFinite(b)&&b-a==(+x.dataset.m)*6e4));
+   q('#exter').textContent='';sum.className='exm-sum';
+   if(!hs.value&&!he.value){sum.classList.add('none');sum.textContent='No fixed time. Students can start whenever the exam is open.';return}
+   if(!isFinite(a)||!isFinite(b)){sum.classList.add('none');sum.textContent='Pick both the opening and the closing time.';return}
+   if(b<=a){sum.classList.add('bad');sum.textContent='The closing time must be after the opening time.';return}
+   sum.innerHTML='Opens <b>'+fm(a)+'</b><br>Closes <b>'+fm(b)+'</b><br>Students get <b>'+dur(Math.round((b-a)/6e4))+'</b> in total.'};
+  function qa(i){return[...dlg.querySelectorAll(i)]}
+  [sd,stt,ed,et].forEach(x=>{x.addEventListener('input',refresh);x.addEventListener('change',refresh)});
+  q('#exch').addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;
+   if(!sd.value||!stt.value){put(Math.ceil((Date.now()+9e5)/18e5)*18e5,sd,stt)}
+   const a=window.__adnParseEAT(sd.value+'T'+stt.value);put(a+(+b.dataset.m)*6e4,ed,et);refresh()});
+  q('#exrm').addEventListener('click',()=>{sd.value=stt.value=ed.value=et.value='';refresh();q('#extok').click()});
+  refresh()}
+ const start=dlg.querySelector('#extstart'),end=dlg.querySelector('#extend'),close=()=>dlg.remove();
+ start.focus();
+ const save=async()=>{
+  const a=start.value.trim(),b=end.value.trim();
+  if((a&&!b)||(!a&&b)){dlg.querySelector('#exter').textContent='Enter both a start time and an end time, or clear both to remove the schedule.';return}
+  let st=0,en=0;
+  if(a&&b){
+   st=window.__adnParseEAT(a);en=window.__adnParseEAT(b);
+   if(!Number.isFinite(st)||!Number.isFinite(en)){dlg.querySelector('#exter').textContent='One of the date and time values is invalid.';return}
+   if(en<=st){dlg.querySelector('#exter').textContent='The end time must be later than the start time.';return}
+   if(en<=Date.now()){dlg.querySelector('#exter').textContent='Choose an end time in the future.';return}
+  }
+  const lobby=0;
+  const mins=st&&en?Math.max(1,Math.ceil((en-st)/60000)):0;
+  const saveBtn=dlg.querySelector('#extok');saveBtn.disabled=true;saveBtn.textContent='Saving…';
+  try{
+   await db.collection('exams').doc(id).update({start:st,end:en,mins,lobby,strict:!!(st&&en)});
+   close();
+   toast(st?'Schedule saved · opens '+new Date(st).toLocaleString('en-KE',{timeZone:'Africa/Nairobi'})+' · closes '+new Date(en).toLocaleString('en-KE',{timeZone:'Africa/Nairobi'}):'Schedule removed. This exam has no fixed opening or closing time.');
+  }catch(x){saveBtn.disabled=false;saveBtn.textContent='Save schedule';dlg.querySelector('#exter').textContent='Could not save the schedule. Please check your connection and try again.'}
+ };
+ dlg.querySelector('#extok').onclick=save;dlg.querySelector('#extx').onclick=close;
+ dlg.addEventListener('click',e=>{if(e.target===dlg)close()});
+ [start,end].forEach(i=>i.addEventListener('keydown',e=>{if(e.key==='Enter')save();if(e.key==='Escape')close()}));
+}
 document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-extm]');if(!b||!(isT&&!asStu))return;e.preventDefault();open(b.dataset.extm)});
-/* a student reading the rules always gets the latest time limit */
-const _b=begin;begin=function(){try{if(S.v=='brief'&&S.e){const f=exams.find(x=>x.id==S.e.id);if(f)S.e=f}}catch(e){}_b.apply(this,arguments)};
-const _rd=rd;rd=function(){try{if(S.v=='brief'&&S.e){const f=exams.find(x=>x.id==S.e.id);if(f&&f.mins!==S.e.mins){S.e=f;draw();return}}}catch(e){}return _rd.apply(this,arguments)};
+/* Refresh the student's rules screen if the teacher changes the schedule before they begin. */
+const _b=begin;begin=function(){try{if(S.v==='brief'&&S.e){const f=exams.find(x=>x.id==S.e.id);if(f)S.e=f}}catch(e){}_b.apply(this,arguments)};
+const _rd=rd;rd=function(){try{if(S.v==='brief'&&S.e){const f=exams.find(x=>x.id==S.e.id);if(f&&(f.start!==S.e.start||f.end!==S.e.end||f.mins!==S.e.mins)){S.e=f;draw();return}}}catch(e){}return _rd.apply(this,arguments)};
 })();
 </script>
 <script>/* upload a photo, PDF or Word file of an exam (and its marking scheme) and let it fill in the builder.
 The AI labels every item it reads as a QUESTION or as MARKING SCHEME. The code then pairs them by question number, so the scheme can be on other pages, in another file, or in a later upload. */
 (function(){
-const MAXFILES=12,KEY='hx_gkey',DEFAULT_KEY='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',MODEL='qwen/qwen3.8-27b',MAXPARTS=16;
+const MAXFILES=12,KEY='hx_gkey',DEFAULT_KEY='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',MODEL='qwen/qwen3.8-27b',MAXPARTS=16;
 const gk=()=>{try{return localStorage.getItem(KEY)||DEFAULT_KEY}catch(e){return DEFAULT_KEY}};
 window.__examKey=gk;
 const sk=v=>{try{v?localStorage.setItem(KEY,v):localStorage.removeItem(KEY)}catch(e){}};
@@ -3189,7 +3239,7 @@ sync();
 </script>
 <script>/* Groq key rotation: every call to api.groq.com (reader, exam setter, AI marking) uses the next key when one is rate-limited or rejected. Skipped when a teacher saved their own key. */
 (function(){
-const POOL=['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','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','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'],orig=window.fetch.bind(window),until=POOL.map(()=>0);let cur=0;
+const POOL=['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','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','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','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'],orig=window.fetch.bind(window),until=POOL.map(()=>0);let cur=0;
 const own=()=>{try{return !!localStorage.getItem('hx_gkey')}catch(e){return false}};
 window.fetch=async function(url,opts){
  if(typeof url!=='string'||url.indexOf('https://api.groq.com/')!==0||own()||!opts)return orig(url,opts);
@@ -3477,7 +3527,7 @@ st.textContent=`#bmk{position:fixed;left:16px;bottom:calc(18px + env(safe-area-i
 document.head.appendChild(st);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 /* students never see held results (except that their own exam is marked "submitted") */
-window.__hideHeld=function(v){let me=null;try{me=isT?null:cur()}catch(x){}return isT?v:v.filter(r=>!r.hold||(me&&r.sid==me.id))};
+window.__hideHeld=function(v){let me=null;try{me=isT?null:cur()}catch(x){}return (isT||(sess&&sess.role=='a'))?v:v.filter(r=>!r.hold||(me&&r.sid==me.id))};
 setInterval(()=>{if(window.__rawRes&&!isT){try{results=__hideHeld(__rawRes)}catch(x){}}},1500);
 window.heldV=function(){return`<div class="card big"><span class="mu">${esc(S.name)}</span><div class="sc" style="font-size:40px">Submitted ✓</div><p style="margin:10px 0 0">Your answers are safely with your teacher. Your teacher marks each paper and releases the results. Keep this page open and it will update by itself.</p></div><button class="p" style="width:100%;margin-bottom:10px" data-a="etab" data-id="hist">See my exam history</button><button style="width:100%" data-a="home">See my progress</button>`};
 /* student page: when the class is released, switch from "Submitted" to the score */
@@ -6293,8 +6343,8 @@ document.addEventListener('click',async function(ev){
  b.disabled=false;b.textContent=old},true);
 function adminDraw(){
  var st=stats(),nb=function(v,l,i){return '<button class="nav '+(AV.v==v?'on':'')+'" data-ad="nav" data-v="'+v+'">'+ic(i)+l+'</button>'};
- var body='<div class="xp-wrap">'+(AV.v=='teachers'?aTeachers2(st):AV.v=='students'?aStudents2(st):AV.v=='results'?aResults2():aHome2(st))+'</div>';
- $('#app').innerHTML='<div class="shell"><aside><button type="button" class="mx" data-a="menu" aria-label="Close menu"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><div class="brand"><img src="'+LOGO+'" alt="ADN Online Tuition by Quo Vadis Youth Hub"><small>Admin portal</small></div>'+nb('home','Overview','res')+nb('teachers','Teachers','users')+nb('students','Students','stu')+nb('results','Results','res')+'<button class="nav" data-adwatch="1">'+ic('eye')+'Watch all</button>'+'<button class="nav" data-a="out">'+ic('out')+'Sign out</button><div class="who"><div class="fc"><span>Teachers</span><b>'+teachers.length+'</b></div><div class="r2">Administrator</div></div></aside><div id="mbk" data-a="menu"></div><div id="mtop"><button data-a="menu" aria-label="Menu">'+ic('menu')+'</button><img class="mlogo" src="'+LOGO+'" alt="ADN Online Tuition by Quo Vadis Youth Hub"></div><main><div class="tt">'+seg()+'</div>'+body+'</main></div>'}
+ var body='<div class="xp-wrap">'+(AV.v=='teachers'?aTeachers2(st):AV.v=='students'?aStudents2(st):AV.v=='results'?aResults2():AV.v=='sched'?aSched(AV.sf):aHome2(st))+'</div>';
+ $('#app').innerHTML='<div class="shell"><aside><button type="button" class="mx" data-a="menu" aria-label="Close menu"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><div class="brand"><img src="'+LOGO+'" alt="ADN Online Tuition by Quo Vadis Youth Hub"><small>Admin portal</small></div>'+nb('home','Overview','res')+nb('teachers','Teachers','users')+nb('students','Students','stu')+nb('results','Results','res')+nb('sched','Schedule','cal')+'<button class="nav" data-adwatch="1">'+ic('eye')+'Watch all</button>'+'<button class="nav" data-a="out">'+ic('out')+'Sign out</button><div class="who"><div class="fc"><span>Teachers</span><b>'+teachers.length+'</b></div><div class="r2">Administrator</div></div></aside><div id="mbk" data-a="menu"></div><div id="mtop"><button data-a="menu" aria-label="Menu">'+ic('menu')+'</button><img class="mlogo" src="'+LOGO+'" alt="ADN Online Tuition by Quo Vadis Youth Hub"></div><main><div class="tt">'+seg()+'</div>'+body+'</main></div>'}
 var _dr=draw;
 draw=function(){if(sess&&sess.role=='a'&&ready)return adminDraw();return _dr.apply(this,arguments)};
 /* ===== teacher link, name checking, portal previews ===== */
@@ -6462,6 +6512,7 @@ document.addEventListener('click',function(e){
  var x=e.target.closest&&e.target.closest('[data-xp]');if(x&&x.dataset.xp=='reg'){regStudent();return}
  var b=e.target.closest&&e.target.closest('[data-ad]');if(!b)return;var a=b.dataset.ad,id=b.dataset.id;
  document.body.classList.remove('menu-open');
+ if(a=='scf'){AV.sf=b.dataset.f;draw();return}
  if(a=='nav'){AV={v:b.dataset.v,arm:null,msg:''};window.scrollTo(0,0);draw()}
  else if(a=='addT')addTeacher();
  else if(a=='tog'){AV.open=AV.open==id?null:id;draw()}
@@ -6469,7 +6520,7 @@ document.addEventListener('click',function(e){
  else if(a=='cpl'){var li=document.getElementById('xt-link'),tx=li?li.value:tLink(),done=function(){b.textContent='Link copied'};
   if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(tx).then(done,function(){window.prompt('Copy this teacher link:',tx)});else{try{li.select();document.execCommand('copy');done()}catch(x){window.prompt('Copy this teacher link:',tx)}}}
  else if(a=='vt'){if(b.disabled)return;sess={role:'t',id:id,viewAs:true};isT=true;asStu=false;S={v:'home'};window.scrollTo(0,0);draw()}
- else if(a=='rstS'){var sx=rawS.find(function(x){return x.id==id});if(sx&&confirm('Reset '+sx.name+'’s PIN? They will sign in with their name and then create a new PIN.')){db.collection('students').doc(id).update({pin:null,setPin:true}).then(function(){var o=students.find(function(x){return x.id==id});[o,sx].forEach(function(z){if(z){z.pin=null;z.setPin=true}});draw()})}}
+ else if(a=='rstS'){var sx=rawS.find(function(x){return x.id==id});if(sx){db.collection('students').doc(id).update({pin:null,setPin:true}).then(function(){var o=students.find(function(x){return x.id==id});[o,sx].forEach(function(z){if(z){z.pin=null;z.setPin=true}});draw()})}}
  else if(a=='vs'){sess={role:'s',id:id,viewAs:true};isT=false;asStu=false;S={v:'home'};window.scrollTo(0,0);draw()}
  else if(a=='rst'){if(AV.arm=='r:'+id){AV.arm=null;db.collection('teachers').doc(id).update({pin:null,setPin:true,pending:true,claimTok:null}).then(function(){var t=teachers.find(function(x){return x.id==id}),r=rawT.find(function(x){return x.id==id});[t,r].forEach(function(o){if(o){o.pin=null;o.setPin=true;o.pending=true;o.claimTok=null}});draw()})}else{AV.arm='r:'+id;draw();setTimeout(function(){if(AV.arm=='r:'+id){AV.arm=null;if(sess&&sess.role=='a')draw()}},3000)}}
  else if(a=='delT'){if(AV.arm==id){AV.arm=null;db.collection('teachers').doc(id).delete().then(function(){teachers=teachers.filter(function(t){return t.id!=id});draw()})}else{AV.arm=id;draw();setTimeout(function(){if(AV.arm==id){AV.arm=null;if(sess&&sess.role=='a')draw()}},3000)}}
@@ -6872,7 +6923,13 @@ window.__adnpdf={download,arm,buildStudent,buildClass,lib,creds:buildCreds};
  const E=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const PRE=['English','Kiswahili','Mathematics','Physics','Chemistry','Biology','French','German','Computer Studies'];
  const css=document.createElement('style');css.textContent=`
-#sp-pop{position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;padding:20px;background:rgba(10,22,14,.62);-webkit-backdrop-filter:blur(14px) saturate(.9);backdrop-filter:blur(14px) saturate(.9)}
+html.sp-open,html.sp-open body{height:100%;min-height:100%;overflow:hidden!important}
+html.sp-open body{position:relative}
+#sp-pop{position:fixed!important;inset:0!important;width:100vw;height:100vh;height:100dvh;min-height:100svh;z-index:2147483647;display:grid;place-items:center;padding:clamp(14px,3vh,28px) 16px;padding-bottom:max(16px,env(safe-area-inset-bottom));background:rgba(10,22,14,.62);-webkit-backdrop-filter:blur(14px) saturate(.9);backdrop-filter:blur(14px) saturate(.9);overflow-y:auto;overscroll-behavior:contain}
+#sp-pop .sp-b{position:relative;z-index:1;width:min(460px,100%);max-width:460px;max-height:min(88vh,760px);max-height:min(88dvh,760px);overflow:auto;overscroll-behavior:contain;padding:28px 24px 22px;border-radius:24px;background:#fff;color:#15291a;border:1px solid #dfe8dc;box-shadow:0 30px 70px -20px rgba(0,0,0,.38);animation:spIn .28s ease both}
+@media(max-width:480px){#sp-pop .sp-b{padding:24px 20px 18px;border-radius:20px}#sp-pop h2{font-size:20px}}
+#sp-pop .sp-go{display:block;height:50px;min-height:50px;border-radius:12px;font-weight:700}
+#sp-pop .sp-out{min-height:42px}
 #sp-pop .sp-b{width:100%;max-width:460px;max-height:88vh;overflow:auto;padding:28px 24px 22px;border-radius:24px;background:var(--sf,#fff);color:var(--ink,#15291a);border:1px solid var(--line,#dfe8dc);box-shadow:0 30px 70px -20px rgba(0,0,0,.55);animation:spIn .28s ease both}
 @keyframes spIn{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
 #sp-pop h2{margin:0 0 6px;font-size:21px}#sp-pop p{margin:0 0 16px;font-size:14px;color:var(--mut,#5d6b5f);line-height:1.5}
@@ -6891,8 +6948,21 @@ body.sp-lock #hb-fab,body.sp-lock #hb-talk,body.sp-lock #hb-panel,body.sp-lock #
  document.head.appendChild(css);
  const IC={clock:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',x:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg>'};
  function list(kind){let l=[];try{l=subjects().slice()}catch(e){}if(kind=='t')PRE.forEach(x=>{if(l.indexOf(x)<0)l.push(x)});return l}
- function mount(){let m=document.getElementById('sp-pop');if(!m){m=document.createElement('div');m.id='sp-pop';document.body.appendChild(m)}document.body.classList.add('sp-lock');return m}
- function unmount(){const m=document.getElementById('sp-pop');if(m)m.remove();document.body.classList.remove('sp-lock')}
+ function mount(){
+  /* Close any dashboard control before opening the onboarding layer. A focused
+     native select can otherwise leave its option popup visible behind the dialog. */
+  try{if(document.activeElement&&document.activeElement!==document.body)document.activeElement.blur()}catch(e){}
+  let m=document.getElementById('sp-pop');
+  if(!m){m=document.createElement('div');m.id='sp-pop';document.body.appendChild(m)}
+  document.documentElement.classList.add('sp-open');
+  document.body.classList.add('sp-lock');
+  return m
+ }
+ function unmount(){
+  const m=document.getElementById('sp-pop');if(m)m.remove();
+  document.body.classList.remove('sp-lock');
+  document.documentElement.classList.remove('sp-open');
+ }
  function out(m){const b=m.querySelector('.sp-out');if(b)b.onclick=()=>{unmount();try{signOut()}catch(e){}}}
  /* subject picker. onDone runs after the choice is saved */
  function picker(kind,id,onDone,lock){
@@ -7035,13 +7105,21 @@ function genCards(f){return (f.gen||[]).map(function(g,i){var q=g.q;
  return'<div class="eqp"><label class="nxh" style="display:flex;gap:10px;align-items:flex-start;margin:0"><input type="checkbox" data-eqsel="'+i+'"'+(g.sel?' checked':'')+' style="width:18px;height:18px;flex:none;margin-top:3px"><span><b>'+typeOf(q)+' · '+qMax(q)+' mark'+(qMax(q)==1?'':'s')+'</b><br><span style="white-space:pre-wrap">'+esc(q.q)+'</span>'
   +(q.o?q.o.map(function(o,j){return'<br>'+(j===q.c?'✓ ':'&nbsp;&nbsp;&nbsp;')+String.fromCharCode(65+j)+'. '+esc(o)}).join(''):'')
   +(q.k?'<br><span class="mu">'+q.k.map(function(p){return p.m+' mark: '+esc(p.x)}).join(' · ')+'</span>':'')+'</span></label></div>'}).join('')}
-function localStr(ms){var d=new Date(ms),p=function(n){return String(n).padStart(2,'0')};return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes())}
+function localStr(ms){if(window.__adnEATInput)return window.__adnEATInput(ms);var d=new Date(ms),p=function(n){return String(n).padStart(2,'0')};return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes())}
 function schedCards(e){var pn=e.pen!=null?+e.pen:1,pm=e.penMax!=null?+e.penMax:5,lob=e.lobby!=null?+e.lobby:20;
- return'<div class="card"><h2 style="margin:0 0 4px;font-size:18px">Start time</h2><p class="mu" style="margin:0 0 10px">'+(e.start?'Everyone starts together at <b>'+new Date(e.start).toLocaleString([],{weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})+'</b>. The exam room opens '+lob+' minutes earlier so students can get ready.':'No start time set. Students can start whenever they open the exam.')+'</p>'
+ return'<div class="card"><h2 style="margin:0 0 4px;font-size:18px">Start time</h2><p class="mu" style="margin:0 0 10px">'+(e.start?'Everyone starts together at <b>'+new Date(e.start).toLocaleString('en-KE',{timeZone:'Africa/Nairobi',weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})+'</b>. The exam room opens '+lob+' minutes earlier so students can get ready.':'No start time set. Students can start whenever they open the exam.')+'</p>'
   +'<div class="eqg"><div><label style="margin-top:0">Exam starts at</label><input type="datetime-local" data-eqsch="1" value="'+(e.start?localStr(e.start):'')+'"></div><div><label style="margin-top:0">Room opens early by</label><select data-eqlob="1">'+[10,15,20,30,45,60].map(function(n){return'<option value="'+n+'"'+(lob==n?' selected':'')+'>'+n+' minutes</option>'}).join('')+'</select></div></div>'
   +(e.start?'<button class="g" data-eq="clrsch" style="margin-top:10px">Remove start time</button>':'')+'</div>'
   +'<div class="card"><h2 style="margin:0 0 4px;font-size:18px">Cheating penalty</h2><p class="mu" style="margin:0 0 10px">Each time the system detects cheating, marks are taken off. Set marks to 0 to switch this off.</p>'
   +'<div class="eqg"><div><label style="margin-top:0">Marks off for each warning</label><input type="text" inputmode="numeric" data-eqpen="1" value="'+pn+'"></div><div><label style="margin-top:0">Most marks that can be taken off</label><input type="text" inputmode="numeric" data-eqpmax="1" value="'+pm+'"></div></div></div>'}
+var _schedCardsStrictBase=schedCards;
+schedCards=function(e){
+ var h=_schedCardsStrictBase(e),baseEnd=e.end||(e.start&&e.mins?e.start+e.mins*60000:0);
+ var endVal=baseEnd?localStr(baseEnd):'';
+ var state=e.stopped?'Stopped':e.paused?'Paused':(e.start&&Date.now()<e.start?'Scheduled':'Running / open');
+ var card='<div class="card"><h2 style="margin:0 0 4px;font-size:18px">Strict closing time and teacher controls</h2><p class="mu" style="margin:0 0 10px">The closing time is the hard deadline for the whole class. Students are automatically submitted when it is reached. You can extend the deadline, pause, resume or stop the exam.</p><label>Exam closes at</label><input type="datetime-local" data-eqend="1" value="'+endVal+'"><p class="mu" style="margin:8px 0 10px">Current status: <b>'+state+'</b></p><div class="row" style="flex-wrap:wrap"><button type="button" class="sm" data-examctl="pause" data-id="'+esc(e.id)+'" '+(e.paused||e.stopped?'disabled':'')+'>Pause exam</button><button type="button" class="sm" data-examctl="resume" data-id="'+esc(e.id)+'" '+(!e.paused||e.stopped?'disabled':'')+'>Resume exam</button><button type="button" class="sm d" data-examctl="stop" data-id="'+esc(e.id)+'" '+(e.stopped?'disabled':'')+'>Stop now</button></div></div>';
+ return h.replace('<div class="card"><h2 style="margin:0 0 4px;font-size:18px">Cheating penalty</h2>',card+'<div class="card"><h2 style="margin:0 0 4px;font-size:18px">Cheating penalty</h2>');
+};
 function eqV(){
  var e=exOf();if(!e)return'<p class="mu">Exam not found.</p><button data-a="home">Back</button>';
  var f=F(),nres=results.filter(function(r){return r.exam==e.id}).length,tot=e.qs.reduce(function(s,q){return s+qMax(q)},0),hasW=e.qs.some(function(q){return !!q.k});
@@ -7127,7 +7205,7 @@ document.addEventListener('change',async function(ev){var t=ev.target;if(!t||!t.
  if(t.dataset.eqinst){var e=exOf();if(!e)return;try{await db.collection('exams').doc(e.id).update({instant:t.checked});e.instant=t.checked;f.msg=t.checked?'Students will see their marks straight after they submit.':'Students will see marks after you release them.'}catch(x){f.err='Could not save that setting.';t.checked=!t.checked}return draw()}
  if(t.dataset.eqsch!=null||t.dataset.eqlob!=null||t.dataset.eqpen!=null||t.dataset.eqpmax!=null){var e2=exOf();if(!e2)return;
   var gv=function(sel){var el=document.querySelector(sel);return el?el.value:''},up={};
-  var sv=gv('[data-eqsch]');if(sv){var ms=new Date(sv).getTime();if(isNaN(ms)){f.err='That date and time is not valid.';return draw()}up.start=ms;up.lobby=Math.max(0,parseInt(gv('[data-eqlob]'),10)||20)}
+  var sv=gv('[data-eqsch]');if(sv){var ms=window.__adnParseEAT(sv);if(isNaN(ms)){f.err='That date and time is not valid.';return draw()}up.start=ms;up.lobby=Math.max(0,parseInt(gv('[data-eqlob]'),10)||20);if(e2.end&&e2.start)up.end=e2.end+(ms-e2.start);else if(e2.mins)up.end=ms+(+e2.mins)*60000;up.strict=!!(up.end||e2.end)}
   up.pen=Math.max(0,Math.min(20,parseInt(gv('[data-eqpen]'),10)||0));up.penMax=Math.max(0,Math.min(100,parseInt(gv('[data-eqpmax]'),10)||0));
   try{await db.collection('exams').doc(e2.id).update(up);Object.assign(e2,up);f.msg='Saved.';f.err=''}catch(x){f.err='Could not save.'}return draw()}
  if(t.dataset.eqsel!=null){var g=(f.gen||[])[+t.dataset.eqsel];if(g)g.sel=t.checked;return}
@@ -7215,6 +7293,248 @@ window.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.
 setInterval(function(){try{if(S.v!='brief'||!S.e||!S.e.start||(isT&&asStu))return;var e=S.e,now=Date.now(),el=document.getElementById('sch-cd');
  if(el){var t=+el.dataset.t;if(now>=t){if(S.ready&&now>=e.start){begin();return}draw();return}el.textContent=cd(t-now);return}
  if(S.ready&&now>=e.start)begin()}catch(x){}},250);
+})();
+</script>
+<script id="adn-v4">(function(){
+var st=document.createElement('style');
+st.textContent='#symbar.on{display:none!important}#symbar.on.pop{display:block!important;left:8px;right:8px;margin:0 auto;max-width:560px;border:1px solid var(--line,rgba(120,130,150,.3));border-radius:16px;padding:10px;box-shadow:0 18px 50px -12px rgba(0,0,0,.45);margin-bottom:60px}#symbar.pop .sk{flex-wrap:wrap;overflow:visible;max-height:36vh;overflow-y:auto}#symbar.pop .st{flex-wrap:wrap}#sybtn{position:fixed;right:12px;z-index:9600;display:none;height:42px;padding:0 16px;border-radius:999px;border:0;background:var(--acc,#357527);color:var(--onacc,#fff);font:700 14px inherit;font-family:inherit;box-shadow:0 8px 22px -6px rgba(0,0,0,.4);cursor:pointer}#sybtn.on{display:inline-flex;align-items:center;gap:6px}';
+document.head.appendChild(st);
+var b=document.createElement('button');b.type='button';b.id='sybtn';b.setAttribute('aria-label','Open maths and science symbols');document.body.appendChild(b);
+var open=false;
+function bar(){return document.getElementById('symbar')}
+b.addEventListener('pointerdown',function(e){e.preventDefault()});
+b.addEventListener('click',function(){open=!open;tick()});
+function tick(){var s=bar(),vv=window.visualViewport,off=vv?Math.max(0,innerHeight-vv.height-vv.offsetTop):0,eligible=!!(s&&s.classList.contains('on'));
+ if(!eligible){open=false;b.classList.remove('on');if(s)s.classList.remove('pop');return}
+ s.classList.toggle('pop',open);
+ b.classList.add('on');b.innerHTML=open?'Close':'<span style="font-size:18px">Σ</span> Symbols';
+ b.style.bottom=(off+(open?s.offsetHeight+70:14))+'px'}
+setInterval(tick,200);
+window.addEventListener('resize',tick);
+})();
+</script>
+<script>/* ADN: forgot PIN. Student picks a new PIN, teacher/admin approves. Needs adn-pin-reset.sql */
+(function(){
+const K='adn_pinreq';let sb=null,list=[],busy=false;
+const get=()=>{try{return JSON.parse(localStorage.getItem(K))}catch(e){return null}},set=v=>{try{v?localStorage.setItem(K,JSON.stringify(v)):localStorage.removeItem(K)}catch(e){}};
+const T=()=>{if(!sb&&window.__sbOn&&window.supabase)sb=window.supabase.createClient(ADN_SB.url,ADN_SB.key,{auth:{persistSession:false}});return sb&&sb.from('pin_resets')};
+const box=(html)=>{close();const d=document.createElement('div');d.id='pr-m';d.style.cssText='position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.55);display:grid;place-items:center;padding:16px';d.innerHTML='<div class="card" style="width:100%;max-width:380px;max-height:85vh;overflow:auto;background:#fff;color:#111">'+html+'<button type="button" class="g" data-pr="x" style="width:100%;margin-top:8px">Close</button></div>';document.body.appendChild(d)};
+const close=()=>{const d=document.getElementById('pr-m');if(d)d.remove()};
+function form(){const n=($('#f_name')||{}).value||'';box('<h2>New PIN</h2><label>Full name</label><input id="pr-n" type="text" value="'+esc(n)+'"><label>New PIN</label><input id="pr-a" type="password" maxlength="20"><label>Confirm new PIN</label><input id="pr-b" type="password" maxlength="20"><div class="err" id="pr-e"></div><button type="button" class="p" data-pr="send" style="width:100%">Send to teacher</button>')}
+async function send(){const er=m=>{$('#pr-e').textContent=m},n=$('#pr-n').value.trim(),a=$('#pr-a').value.trim(),b=$('#pr-b').value.trim();
+ const m=rawS.filter(x=>nameKey(x.name)==nameKey(n)&&x.approval!='declined'&&x.approval!='pending');
+ if(m.length!=1)return er(m.length?'Two students share this name. Ask your teacher to reset your PIN.':'Name not found. Type your full registered name.');
+ if(a.length<4)return er('The PIN must be at least 4 characters.');if(a!==b)return er('The two PINs do not match.');if(nameKey(a)==nameKey(n))return er('The PIN must differ from your name.');
+ if(!T())return er('No connection. Try again.');
+ const code=String(1000+Math.floor(Math.random()*9000));
+ const{error}=await T().insert({sid:m[0].id,name:m[0].name,code});
+ if(error)return er(error.code=='23505'?'A request for this name is already waiting. Ask your teacher.':'Could not send. Ask your teacher.');
+ set({sid:m[0].id,h:await hp(a),code});
+ box('<h2>Request sent</h2><p>Tell your teacher this code:</p><h1 style="text-align:center">'+code+'</h1><p>Keep using this same phone. Your new PIN starts working after approval.</p>')}
+async function apply(){const r=get();if(!r||busy||!T())return;busy=true;try{
+ const s=rawS.find(x=>x.id==r.sid);
+ if(s&&s.setPin&&!s.pin){await window.__sbAuth.first('students',r.sid);await db.collection('students').doc(r.sid).update({pin:r.h,setPin:false,pinSet:true});s.setPin=false;s.pin='*';window.__sbAuth.clear();set(null);box('<h2>PIN changed</h2><p>Sign in with your new PIN.</p>')}
+ else{const{data,error}=await T().select('code').eq('sid',r.sid);if(!error&&(!data.length||data[0].code!=r.code)){setTimeout(()=>{const x=rawS.find(y=>y.id==r.sid);if(get()&&!(x&&x.setPin)){set(null);box('<h2>Request not approved</h2><p>Please speak to your teacher.</p>')}},8000)}}
+}catch(e){console.warn(e)}busy=false}
+const staff=()=>sess&&!sess.pending&&(sess.role=='a'||sess.role=='t');
+function mine(q){const s=rawS.find(x=>x.id==q.sid);if(!s)return false;if(sess.role=='a')return true;const t=tch(),m=[t.subject].concat(t.more||[]);return s.all||!(s.subjects||[]).length||s.subjects.some(x=>m.includes(x))}
+async function staffLoad(){let b=document.getElementById('pr-btn');if(!staff()||!T()){if(b)b.remove();return}
+ const{data}=await T().select('*').order('created_at');list=(data||[]).filter(mine);
+ if(!list.length){if(b)b.remove();return}
+ if(!b){b=document.createElement('button');b.id='pr-btn';b.type='button';b.className='p';b.dataset.pr='list';b.style.cssText='position:fixed;left:16px;bottom:90px;z-index:9999';document.body.appendChild(b)}
+ b.textContent='PIN requests ('+list.length+')'}
+const show=()=>box('<h2>New PIN requests</h2><p>Approve only if the student tells you the same code.</p>'+list.map(q=>'<div style="border-top:1px solid #ddd;padding:8px 0"><b>'+esc(q.name)+'</b> · code <b>'+esc(q.code)+'</b><br><button type="button" class="p sm" data-pr="ok" data-id="'+esc(q.sid)+'">Approve</button> <button type="button" class="sm" data-pr="no" data-id="'+esc(q.sid)+'">Decline</button></div>').join('')+'<div class="err" id="pr-e"></div>');
+async function decide(id,ok){try{if(ok){await db.collection('students').doc(id).update({pin:null,setPin:true});const s=rawS.find(x=>x.id==id);if(s){s.pin=null;s.setPin=true}}
+ const{error}=await T().delete().eq('sid',id);if(error)throw error;close();staffLoad()}catch(e){$('#pr-e').textContent='Could not save. Ask the admin to do this.'}}
+function teacherHelp(){
+ const name=(($('#f_name')||{}).value||'').trim();
+ const safe=esc(name||'Not entered');
+ box('<div style="text-align:center;padding:8px 4px 2px"><div style="width:54px;height:54px;margin:0 auto 12px;border-radius:18px;background:#eef4ff;color:#2456a6;display:grid;place-items:center;font-size:25px">⌑</div><span style="display:inline-block;padding:5px 10px;border-radius:30px;background:#fff4d8;color:#805500;font-size:11px;font-weight:800;letter-spacing:.08em">ACCOUNT SECURITY</span><h2 style="margin:12px 0 6px;font-size:23px">Reset your teacher PIN</h2><p style="color:#596579;line-height:1.55;margin:0 0 16px">A school administrator must verify your identity before your teacher PIN can be reset.</p></div><div style="border:1px solid #e4e9f1;border-radius:12px;padding:12px 14px;margin:0 0 14px;background:#f8fafc"><div style="font-size:11px;color:#64748b;font-weight:700;text-transform:uppercase;letter-spacing:.06em">Teacher name entered</div><div style="font-weight:750;font-size:16px;margin-top:4px">'+safe+'</div></div><div style="display:grid;gap:12px;margin:14px 0"><div style="display:flex;gap:10px;align-items:flex-start"><b style="flex:0 0 26px;height:26px;border-radius:50%;background:#e8efff;color:#2456a6;display:grid;place-items:center">1</b><div><b>Contact the school administrator</b><div style="color:#596579;font-size:13px;line-height:1.5;margin-top:3px">Tell them you cannot access your teacher account and give them your registered name.</div></div></div><div style="display:flex;gap:10px;align-items:flex-start"><b style="flex:0 0 26px;height:26px;border-radius:50%;background:#e8efff;color:#2456a6;display:grid;place-items:center">2</b><div><b>Ask them to reset your PIN</b><div style="color:#596579;font-size:13px;line-height:1.5;margin-top:3px">In the Admin portal, they can open the Teachers section and use the Reset PIN action after verifying you.</div></div></div><div style="display:flex;gap:10px;align-items:flex-start"><b style="flex:0 0 26px;height:26px;border-radius:50%;background:#e8efff;color:#2456a6;display:grid;place-items:center">3</b><div><b>Return and sign in</b><div style="color:#596579;font-size:13px;line-height:1.5;margin-top:3px">Follow the administrator’s instructions to set your new PIN, then sign in with it.</div></div></div></div><div style="border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;padding:10px 12px;color:#9a3412;font-size:12px;line-height:1.5"><b>Keep your account safe:</b> Never send your existing PIN or new PIN to another teacher. The administrator should verify your identity before making a reset.</div>');
+}
+document.addEventListener('click',e=>{const t=e.target.closest('[data-pr]');if(!t)return;const a=t.dataset.pr;if(a=='x')close();else if(a=='new')form();else if(a=='teacherHelp')teacherHelp();else if(a=='send')send();else if(a=='list')show();else decide(t.dataset.id,a=='ok')});
+new MutationObserver(()=>{const p=document.querySelector('.auth2[data-m="in"] #f_pin');if(!p)return;const role=(document.querySelector('#f_role')||{}).value||S.role||'s';if(role=='a'){document.querySelectorAll('.auth2[data-m="in"] [data-pr="new"],.auth2[data-m="in"] [data-pr="teacherHelp"]').forEach(b=>b.remove());return}const kind=role=='t'?'teacherHelp':'new';if(document.querySelector('[data-pr="'+kind+'"]'))return;const b=document.createElement('button');b.type='button';b.className='g';b.dataset.pr=kind;b.textContent=role=='t'?'Forgot teacher PIN?':'Forgot PIN? Set a new one';p.closest('.a2-f').after(b)}).observe(document.body,{childList:true,subtree:true});
+document.addEventListener('change',e=>{if(e.target&&e.target.id=='f_role'&&e.target.value=='a'){document.querySelectorAll('.auth2[data-m="in"] [data-pr="new"],.auth2[data-m="in"] [data-pr="teacherHelp"]').forEach(b=>b.remove())}});
+setInterval(()=>{if(!ready)return;apply();staffLoad()},6000);
+})();
+</script>
+
+<script id="adn-strict-exam-controls">
+(function(){
+ if(window.__adnStrictExamControls)return;window.__adnStrictExamControls=true;
+ // Store and display every exam schedule in East Africa Time (UTC+3), regardless of device timezone.
+ window.__adnParseEAT=function(v){var m=String(v||'').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);if(!m)return NaN;return Date.UTC(+m[1],+m[2]-1,+m[3],+m[4]-3,+m[5])};
+ window.__adnEATInput=function(ms){var d=new Date(+ms+3*3600000),p=function(n){return String(n).padStart(2,'0')};return d.getUTCFullYear()+'-'+p(d.getUTCMonth()+1)+'-'+p(d.getUTCDate())+'T'+p(d.getUTCHours())+':'+p(d.getUTCMinutes())};
+ localStr=function(ms){return window.__adnEATInput(ms)};
+ fmt=function(ms){return new Date(ms).toLocaleTimeString('en-KE',{timeZone:'Africa/Nairobi',hour:'numeric',minute:'2-digit'})};
+ fmtD=function(ms){return new Date(ms).toLocaleDateString('en-KE',{timeZone:'Africa/Nairobi',weekday:'short',day:'numeric',month:'short'})};
+ function note(t){try{toast(t)}catch(e){alert(t)}}
+ function currentExam(id){return (exams||[]).find(function(x){return x.id==id})}
+ document.addEventListener('change',async function(ev){
+  var t=ev.target;if(!t||!t.dataset||!t.dataset.eqend||S.v!='eq')return;
+  var e=currentExam(S.xid);if(!e)return;
+  var ms=t.value?window.__adnParseEAT(t.value):0;
+  if(t.value&&(!isFinite(ms)||ms<=0)){note('That closing date and time is not valid.');return}
+  var st=+e.start||0;if(ms&&st&&ms<=st){note('The closing time must be after the start time.');t.value=e.end?localStr(e.end):'';return}
+  var up={end:ms,strict:!!(ms&&st)};
+  if(ms&&st)up.mins=Math.max(1,Math.ceil((ms-st)/60000));
+  try{await db.collection('exams').doc(e.id).update(up);Object.assign(e,up);note(ms?'Strict closing time saved.':'Closing deadline removed.');draw()}
+  catch(x){note('Could not save the closing time. Check your connection.')}
+ },true);
+ document.addEventListener('click',async function(ev){
+  var b=ev.target.closest&&ev.target.closest('[data-examctl]');if(!b||!(isT&&!asStu))return;
+  ev.preventDefault();ev.stopImmediatePropagation();
+  var e=currentExam(b.dataset.id);if(!e)return;
+  var a=b.dataset.examctl,up={};
+  if(a=='pause'){
+   if(e.paused||e.stopped)return;
+   up.paused=true;up.pauseAt=Date.now();
+  }else if(a=='resume'){
+   if(!e.paused||e.stopped)return;
+   var elapsed=Math.max(0,Date.now()-(+e.pauseAt||Date.now()));
+   up.paused=false;up.pausedTotal=(+e.pausedTotal||0)+elapsed;
+   var oldEnd=+e.end||(e.start&&e.mins?+e.start+(+e.mins)*60000:0);if(oldEnd&&(!e.start||Date.now()>=e.start))up.end=oldEnd+elapsed;
+   up.pauseAt=0;
+  }else if(a=='stop'){
+   if(e.stopped)return;
+   if(!confirm('Stop this exam for every student now? Students currently writing will be submitted.'))return;
+   up.stopped=true;up.paused=false;up.stoppedAt=Date.now();up.open=false;
+  }else return;
+  try{await db.collection('exams').doc(e.id).update(up);Object.assign(e,up);note(a=='pause'?'Exam paused for everyone.':a=='resume'?'Exam resumed. The deadline has been moved by the paused time.':'Exam stopped. Students will be submitted when their portal receives the update.');draw()}
+  catch(x){note('Could not update the exam. Check your connection.')}
+ },true);
+})();
+</script>
+
+<script id="adn-strict-exam-enforcement">
+(function(){
+ if(window.__adnStrictExamEnforcement)return;window.__adnStrictExamEnforcement=true;
+ var oldBegin=begin,oldBrief=briefV,oldTick=tick;
+ function fmtStrict(ms){return new Date(ms).toLocaleTimeString('en-KE',{timeZone:'Africa/Nairobi',hour:'numeric',minute:'2-digit'})}
+ function cdStrict(ms){var n=Math.max(0,Math.ceil(ms/1000)),h=Math.floor(n/3600),m=Math.floor(n%3600/60);return(h?h+':'+String(m).padStart(2,'0'):m)+':'+String(n%60).padStart(2,'0')}
+ function latest(){
+  if(!S||!S.e)return null;
+  var x=(exams||[]).find(function(q){return q.id==S.e.id});
+  if(x){S.e=x;return x}return S.e;
+ }
+ function deadline(e){
+  if(!e)return 0;
+  if(+e.end>0)return +e.end;
+  return e.start&&e.mins?+e.start+(+e.mins)*60000:0;
+ }
+ function roomStrict(title,body,back){
+  return '<div id="bw"><div class="card sch-room" role="status"><h1>'+title+'</h1>'+body+(back?'<div class="row" style="justify-content:center;margin-top:16px"><button class="g" data-a="exams">Back to exams</button></div>':'')+'</div></div>';
+ }
+ briefV=function(){
+  var e=S&&S.e;if(!e||!e.strict&&!e.end&&!e.start)return oldBrief.apply(this,arguments);
+  if(isT&&asStu)return oldBrief.apply(this,arguments);
+  var now=Date.now(),end=deadline(e),lob=e.lobby!=null?+e.lobby:20,open=e.start?e.start-lob*60000:0;
+  if(e.stopped)return roomStrict('This exam has been stopped','<p>The teacher has stopped this examination.</p>',true);
+  if(e.paused)return roomStrict('Exam paused','<p>Your teacher has temporarily paused this examination. Stay on this page. The teacher will resume it.</p>',false);
+  if(end&&now>=end)return roomStrict('This exam has closed','<p>The deadline was <b>'+fmtStrict(end)+'</b>. Answers can no longer be changed.</p>',true);
+  if(e.start&&now<open)return roomStrict('Not open yet','<p>'+esc(e.title)+'</p><p>The room opens at <b>'+fmtStrict(open)+'</b>. The exam starts at <b>'+fmtStrict(e.start)+'</b>.</p><div class="sch-big" id="sch-cd" data-t="'+open+'">'+cdStrict(open-now)+'</div><p class="mu">Opens in</p>',true);
+  if(e.start&&now<e.start){
+   if(S.ready)return roomStrict('You are in the waiting room','<p>'+esc(e.title)+'</p><p>The exam starts for everyone at <b>'+fmtStrict(e.start)+'</b>. Stay on this page.</p><div class="sch-big" id="sch-cd" data-t="'+e.start+'">'+cdStrict(e.start-now)+'</div><p class="mu">Starts in</p>',false);
+   return oldBrief.apply(this,arguments).replace('Begin exam','I am ready, wait for the start');
+  }
+  var h=oldBrief.apply(this,arguments);
+  if(end)h=h.replace('<div class="acts">','<div class="note" style="margin:12px 0 0">Strict deadline: this exam closes for everyone at <b>'+fmtStrict(end)+'</b>.</div><div class="acts">');
+  return h;
+ };
+ begin=function(){
+  var e=latest();if(!e||S.v!='brief')return;
+  var now=Date.now(),end=deadline(e);
+  if(e.stopped||e.paused||(e.start&&now<e.start-250)||(end&&now>=end))return;
+  oldBegin.apply(this,arguments);
+  if(S.v!='take')return;
+  var extra=0;try{extra=window.tmExtra?window.tmExtra(S.sid,e.id):0}catch(x){}
+  if(end){S.end=end+(+extra||0);clearInterval(tmr);tmr=setInterval(tick,200)}
+  else if(S.end&&extra){S.end+=extra}
+  try{liveW()}catch(x){}
+ };
+ tick=function(){
+  if(!S||S.v!='take'){clearInterval(tmr);return}
+  var e=latest();if(!e){oldTick();return}
+  if(e.stopped){clearInterval(tmr);submit(true);return}
+  if(e.paused){var t=document.getElementById('tm');if(t)t.textContent='PAUSED';return}
+  var end=deadline(e);
+  if(end){
+   var extra=0;try{extra=window.tmExtra?window.tmExtra(S.sid,e.id):0}catch(x){}
+   S.end=end+(+extra||0);
+  }
+  var t=document.getElementById('tm');
+  if(!S.end){if(t)t.textContent='';return}
+  var sec=Math.max(0,Math.ceil((S.end-Date.now())/1000));
+  if(t)t.textContent=Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');
+  if(!sec){clearInterval(tmr);submit(true)}
+ };
+ // Keep the ready-room countdown and student exam state aligned with teacher updates.
+ var lastGate='';
+ setInterval(function(){
+  try{
+   if(!S||!S.e)return;
+   var e=latest(),now=Date.now();
+   if(S.v=='brief'){
+    var gate=e.stopped?'stopped':e.paused?'paused':'';
+    if(gate){if(lastGate!==gate){lastGate=gate;draw()}return}
+    if(lastGate){lastGate='';draw();return}
+    if(e.start&&S.ready&&now>=e.start&&(!deadline(e)||now<deadline(e))){begin();return}
+    var cdEl=document.getElementById('sch-cd');
+    if(cdEl){var target=+cdEl.dataset.t;if(now>=target){draw();return}cdEl.textContent=cdStrict(target-now)}
+   }else if(S.v=='take'){
+    if(e.stopped||e.paused||deadline(e)&&now>=deadline(e))tick();
+   }
+  }catch(x){}
+ },200);
+})();
+</script>
+<script id="adn-v5">(function(){
+try{if(typeof IC!=='undefined'&&!IC.cal)IC.cal='<rect x="3" y="4.5" width="18" height="16" rx="3"/><path d="M3 9.5h18M8 3v3M16 3v3"/>'}catch(e){}
+var st=document.createElement('style');
+st.textContent='.sc-h{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 14px}.sc-h button{height:36px;padding:0 14px;border-radius:999px;border:1px solid var(--line,rgba(120,130,150,.35));background:transparent;color:inherit;font:600 13px inherit;font-family:inherit;cursor:pointer}.sc-h button.on{background:var(--acc,#357527);color:var(--onacc,#fff);border-color:var(--acc,#357527)}.sc-h button i{font-style:normal;opacity:.75;margin-left:6px}'
++'.sc-ex{display:grid;grid-template-columns:minmax(200px,1.6fr) minmax(150px,1fr) minmax(120px,.8fr) auto;gap:6px 16px;align-items:center;padding:14px 16px;border:1px solid var(--line,rgba(120,130,150,.3));border-radius:16px;margin:0 0 10px;background:var(--sf,#fff)}@media(max-width:720px){.sc-ex{grid-template-columns:1fr}}'
++'.sc-ex b{font-size:15px}.sc-st{display:inline-block;padding:4px 11px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}.sc-live{background:#e3f6e8;color:#1c7a3a}.sc-up{background:#e6eefc;color:#2754b3}.sc-done{background:#eceff3;color:#5b6675}.sc-none{background:#fff3df;color:#9a6200}.sc-bad{background:#fdeaea;color:#a02525}'
++'.sc-grp{margin:22px 0 10px;font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mut,#6b7686)}'
++'.tt-wrap{overflow-x:auto;border:1px solid var(--line,rgba(120,130,150,.3));border-radius:16px;background:var(--sf,#fff)}.tt{border-collapse:collapse;width:100%;min-width:640px;font-size:14px}.tt th,.tt td{padding:11px 14px;text-align:left;border-bottom:1px solid var(--line,rgba(120,130,150,.2))}.tt th{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--mut,#6b7686);background:color-mix(in srgb,var(--ink,#15291a) 4%,transparent)}.tt tr:last-child td{border-bottom:0}.tt{display:table!important}.tt thead{display:table-header-group!important;position:static!important}.tt tbody{display:table-row-group!important}.tt tr{display:table-row!important;position:static!important}.tt th,.tt td{display:table-cell!important;position:static!important;vertical-align:middle}.tt .dy{font-weight:700}.tt .gr{font-weight:600;color:var(--mut,#6b7686)}.tt tr.today td{background:var(--acc2,#e8f0e6)}.tt tr.today .dy:after{content:"Today";margin-left:8px;font-size:11px;font-weight:700;background:var(--acc,#357527);color:var(--onacc,#fff);padding:2px 8px;border-radius:999px}.tt .sp{color:var(--mut,#6b7686);font-style:italic}';
+document.head.appendChild(st);
+var TT=[
+ ['Monday','',['English','Computer Studies'],['CRE','English']],
+ ['Tuesday','Life Skills & Career Guidance',['Kiswahili','Physics'],['Physics','Kiswahili']],
+ ['Wednesday','',['Biology','Geography'],['Geography','Biology']],
+ ['Thursday','',['CSL','Chemistry'],['Chemistry','History']],
+ ['Friday','Chess Basics',['Core Mathematics','Business Studies'],['Computer Studies','Mathematics']]];
+var fmt=function(ms){return new Date(ms).toLocaleString('en-KE',{timeZone:'Africa/Nairobi',weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})};
+var dur=function(m){var h=Math.floor(m/60),r=m%60;return(h?h+' h':'')+(h&&r?' ':'')+(r?r+' min':'')};
+var tnm=function(id){var t=teachers.find(function(x){return x.id==id});return t?t.name:'Unknown teacher'};
+function status(e,now){
+ if(e.stopped)return['sc-bad','Stopped','stopped'];
+ if(e.paused)return['sc-bad','Paused','live'];
+ var s=+e.start||0,en=+e.end||(s&&e.mins?s+e.mins*6e4:0);
+ if(!s)return['sc-none',e.open?'Open, no fixed time':'Closed, no time set',e.open?'none':'none'];
+ if(now<s)return['sc-up','Upcoming','up'];
+ if(en&&now>=en)return['sc-done','Finished','done'];
+ return['sc-live','Live now','live']}
+window.aSched=function(f0){
+ var now=Date.now(),f=f0||'all',
+  list=exams.map(function(e){var s=status(e,now);return{e:e,c:s[0],t:s[1],k:s[2]}}).sort(function(a,b){var x=+a.e.start||9e15,y=+b.e.start||9e15;return x-y});
+ var cnt={all:list.length,live:0,up:0,done:0,none:0};list.forEach(function(x){if(cnt[x.k]!=null)cnt[x.k]++});
+ var tabs=[['all','All'],['live','Live now'],['up','Upcoming'],['done','Finished'],['none','Not scheduled']];
+ var shown=list.filter(function(x){return f=='all'||x.k==f});
+ var groups={};shown.forEach(function(x){var g=x.e.cls||'All classes';(groups[g]=groups[g]||[]).push(x)});
+ var order=Object.keys(groups).sort(function(a,b){return a=='All classes'?1:b=='All classes'?-1:a<b?-1:1});
+ var rows=order.map(function(g){return '<div class="sc-grp">'+esc(g)+'</div>'+groups[g].map(function(x){var e=x.e,s=+e.start||0,en=+e.end||(s&&e.mins?s+e.mins*6e4:0);
+  return '<div class="sc-ex"><div><b>'+esc(e.title)+'</b><div class="mu">'+esc((e.subject||'')+' · '+(e.demo===true?'Demo (all teachers)':tnm(e.tid)))+'</div></div>'
+   +'<div>'+(s?'<div>Opens <b>'+fmt(s)+'</b></div><div class="mu">'+(en?'Closes <b>'+fmt(en)+'</b>':'No closing time')+'</div>':'<div class="mu">No start or end time set</div>')+'</div>'
+   +'<div class="mu">'+(s&&en?dur(Math.round((en-s)/6e4))+' in total':(e.mins?e.mins+' min':'No limit'))+'</div>'
+   +'<span class="sc-st '+x.c+'">'+x.t+'</span></div>'}).join('')}).join('');
+ var today=new Date().toLocaleDateString('en-US',{weekday:'long',timeZone:'Africa/Nairobi'});
+ var tt='<div class="tt-wrap"><table class="tt"><thead><tr><th>Day</th><th>Grade</th><th>12 noon</th><th>2:00 PM – 3:00 PM</th><th>3:30 PM – 4:30 PM</th></tr></thead><tbody>'
+  +TT.map(function(d){var cl=d[0]==today?' class="today"':'';return ['Grade 10','Form 3'].map(function(g,i){var a=d[2+i];
+   return '<tr'+cl+'>'+(i==0?'<td class="dy" rowspan="2">'+d[0]+'</td>':'')+'<td class="gr">'+g+'</td>'+(i==0?'<td rowspan="2" class="'+(d[1]?'':'sp')+'">'+(d[1]?esc(d[1]):'–')+'</td>':'')+'<td>'+esc(a[0])+'</td><td>'+esc(a[1])+'</td></tr>'}).join('')}).join('')+'</tbody></table></div>';
+ return '<h1>Schedule</h1><p class="sub">Every exam from every teacher with its opening and closing time, and the weekly lesson timetable. All times are East Africa Time.</p>'
+  +'<h2 style="margin:6px 0 12px;font-size:18px">Exam schedules</h2><div class="sc-h" role="group" aria-label="Filter exams">'+tabs.map(function(t){return '<button type="button" data-ad="scf" data-f="'+t[0]+'" class="'+(f==t[0]?'on':'')+'">'+t[1]+'<i>'+cnt[t[0]]+'</i></button>'}).join('')+'</div>'
+  +(rows||'<div class="xp-card xp-empty"><b>Nothing here</b><span class="mu">'+(list.length?'No exams match this filter.':'No exams yet.')+'</span></div>')
+  +'<h2 style="margin:28px 0 4px;font-size:18px">Weekly timetable</h2><p class="mu" style="margin:0 0 12px">2 Nov to 18 Dec 2026. Today is highlighted.</p>'+tt};
+setInterval(function(){try{if(sess&&sess.role=='a'&&ready&&document.querySelector('.sc-h'))draw()}catch(x){}},30000);
 })();
 </script>
 </body></html>
