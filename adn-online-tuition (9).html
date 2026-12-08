@@ -763,6 +763,85 @@ html, body { color-scheme:light !important; }
 .seg2, #mth { display:none !important; }
 </style>
 </head><body><div id="pre" aria-hidden="true"><i></i><i></i><i></i></div><div id="app"></div>
+<script>/* ===== Supabase: central database for ADN Online Tuition =====
+   1. Run adn-supabase-setup.sql once in your Supabase SQL editor.
+   2. Paste your project's "anon public" key between the quotes on the key line below.
+   While key is empty the portal keeps working exactly as before (data stays in the browser). */
+window.ADN_SB={
+ url:'https://iyszpunplvmlqxkqvoge.supabase.co',
+ key:'sb_publishable_fQbbPiaqvpkAyPjRuS44Iw_6C6PQs_8'
+};
+(function(){
+ /* saved in Supabase. The rest (live progress, cursors, screens) stays in the browser and the live relay. */
+ const DUR=['admin','teachers','students','exams','results','secset','secallow','alerts','timers','sec'];
+ window.__sbDur=DUR;
+ let tok=null;
+ try{const t=JSON.parse(localStorage.getItem('adn_tok')||'null');if(t&&t.exp>Date.now())tok=t.t}catch(e){}
+ const setTok=t=>{tok=t;try{if(t)localStorage.setItem('adn_tok',JSON.stringify({t,exp:Date.now()+11*3600e3}));else localStorage.removeItem('adn_tok')}catch(e){}};
+ const loadScript=src=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(new Error('Could not load '+src));document.head.appendChild(s)});
+ const withTimeout=(p,ms,msg)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error(msg||'timeout')),ms))]);
+ window.__sbAuth={
+  async check(coll,id,pin){window.__sbLocked=false;const h=await hp(pin);const r=await window.__sbRpc('app_check_pin',{p_coll:coll,p_id:id,p_hash:h});
+   if(r==='locked'){window.__sbLocked=true;return false}
+   if(r){setTok(r);return true}return false},
+  async first(coll,id){const r=await window.__sbRpc('app_first_login',{p_coll:coll,p_id:id});if(r){setTok(r);return true}return false},
+  clear(){setTok(null)},
+  token:()=>tok};
+ window.__adnSb=async function(){
+  const C=window.ADN_SB||{};
+  if(!C.url||!C.key)return null;
+  try{
+   if(!window.supabase||!window.supabase.createClient)await withTimeout(loadScript('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js'),8000,'library');
+   const sb=window.supabase.createClient(C.url,C.key,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false},realtime:{params:{eventsPerSecond:20}}});
+   const rpc=async(fn,args)=>{const{data,error}=await sb.rpc(fn,args);if(error)throw error;return data};
+   window.__sbRpc=rpc;
+   const cache={},subs={};DUR.forEach(c=>{cache[c]=new Map();subs[c]=[]});
+   async function load(c){let from=0,all=[];
+    for(;;){const{data,error}=await sb.from('docs').select('id,data,has_pin').eq('coll',c).range(from,from+999);if(error)throw error;all=all.concat(data||[]);if(!data||data.length<1000)break;from+=1000}
+    cache[c]=new Map(all.map(r=>[r.id,{d:r.data||{},h:!!r.has_pin}]))}
+   await withTimeout(Promise.all(DUR.map(load)),10000,'load');
+   const view=v=>v.h?Object.assign({},v.d,{pin:'*'}):Object.assign({},v.d);
+   const snap=c=>({docs:[...cache[c]].map(([id,v])=>({id,data:()=>view(v)}))});
+   const pend=new Set();let ft=0;
+   const fire=c=>{pend.add(c);if(!ft)ft=setTimeout(()=>{ft=0;const l=[...pend];pend.clear();l.forEach(x=>subs[x].slice().forEach(cb=>{try{cb(snap(x))}catch(e){console.error(e)}}))},25)};
+   let wasDown=false;
+   sb.channel('adn-docs').on('postgres_changes',{event:'*',schema:'public',table:'docs'},p=>{
+     const r=p.eventType=='DELETE'?p.old:p.new,c=r&&r.coll;if(!c||!cache[c])return;
+     if(p.eventType=='DELETE'){if(cache[c].delete(r.id))fire(c);return}
+     const nv={d:r.data||{},h:!!r.has_pin},ov=cache[c].get(r.id);
+     if(!ov||ov.h!==nv.h||JSON.stringify(ov.d)!==JSON.stringify(nv.d)){cache[c].set(r.id,nv);fire(c)}
+   }).subscribe(st=>{
+     if(st==='SUBSCRIBED'){if(wasDown){wasDown=false;DUR.forEach(c=>load(c).then(()=>fire(c)).catch(()=>{}))}}
+     else if(st==='CLOSED'||st==='CHANNEL_ERROR'||st==='TIMED_OUT')wasDown=true});
+   const resync=c=>load(c).then(()=>fire(c)).catch(()=>{});
+   async function write(c,id,v,merge){
+    v=v||{};const hasPin=Object.prototype.hasOwnProperty.call(v,'pin');
+    const data=JSON.parse(JSON.stringify(v));delete data.pin;
+    const old=cache[c].get(id);let h=old?old.h:false;if(hasPin)h=!!v.pin;
+    cache[c].set(id,{d:merge?Object.assign({},old?old.d:{},data):data,h});fire(c);
+    try{
+     await rpc('app_put',{p_coll:c,p_id:id,p_data:data,p_merge:!!merge,p_token:tok});
+     if(hasPin){
+      if(v.pin){
+       let done=false;
+       if(tok){try{await rpc('app_set_pin',{p_token:tok,p_coll:c,p_id:id,p_hash:v.pin});done=true}catch(e){}}
+       if(!done)await rpc('app_create_pin',{p_coll:c,p_id:id,p_hash:v.pin});
+      }else if(old&&old.h){await rpc('app_clear_pin',{p_token:tok,p_coll:c,p_id:id})}
+     }
+    }catch(e){console.warn('Supabase write failed',c,id,e);resync(c);throw e}
+   }
+   async function del(c,id){cache[c].delete(id);fire(c);
+    try{await rpc('app_del',{p_coll:c,p_id:id,p_token:tok})}catch(e){console.warn('Supabase delete failed',c,id,e);resync(c);throw e}}
+   const local=demoDb();
+   const dur=c=>({
+    onSnapshot(cb){subs[c].push(cb);try{cb(snap(c))}catch(e){console.error(e)}return()=>{subs[c]=subs[c].filter(x=>x!==cb)}},
+    doc:id=>({set:v=>write(c,id,v,false),update:v=>write(c,id,v,true),delete:()=>del(c,id)})});
+   window.__sbOn=true;
+   return{collection:c=>DUR.includes(c)?dur(c):local.collection(c)};
+  }catch(e){console.warn('Supabase is not available, using this browser only.',e);window.__sbOn=false;return null}
+ };
+})();
+</script>
 <script>
 const hname=()=>{try{return window.__howie.ctx().k==='s'?'Student helper':'Howie'}catch(e){return 'Howie'}};
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])),$=s=>document.querySelector(s);
@@ -772,15 +851,19 @@ const TEACHER_CODE='HOWAM-TEACH';
 const slug=t=>String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40);
 async function hp(t){try{const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('hx|'+t));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}catch(e){return'plain:'+t}}
 async function chk(st,pin){return st==='plain:'+pin||st===await hp(pin)}
-const subjects=()=>[...new Set(teachers.map(t=>t.subject).filter(Boolean))];
-const tch=()=>teachers.find(x=>sess&&x.id==sess.id)||(sess&&sess.dev?{name:'Developer',subject:''}:{name:'Teacher',subject:''});
+async function pinOk(coll,x,pin){if(window.__sbOn)return await window.__sbAuth.check(coll,x.id,pin);return chk(x.pin,pin)}
+async function firstTok(coll,id){if(window.__sbOn){try{await window.__sbAuth.first(coll,id)}catch(e){}}}
+const subjects=()=>[...new Set(teachers.flatMap(t=>[t.subject].concat(t.more||[])).filter(Boolean))];
+const tch=()=>teachers.find(x=>sess&&x.id==sess.id)||(sess&&sess.pending?rawT.find(x=>x.id==sess.id):null)||(sess&&sess.dev?{name:'Developer',subject:''}:{name:'Teacher',subject:''});
 const isDevC=()=>!!sess&&!!sess.dev&&sess.id=='_dev';
-const mine=()=>exams.filter(e=>sess&&e.tid==sess.id);
-function cur(){if(!sess)return null;if(sess.role=='t')return asStu?((sess.vs&&students.find(x=>x.id==sess.vs))||{id:'_prev',name:'Preview student',subjects:[tch().subject]}):null;return students.find(x=>x.id==sess.id)||null}
-const myExams=()=>{const m=cur();return m?exams.filter(e=>(m.subjects||[]).includes(e.subject)):[]};
+const mine=()=>exams.filter(e=>sess&&(e.tid==sess.id||(e.demo===true&&sess.role=='t')));
+function cur(){if(!sess)return null;if(sess.role=='t')return asStu?((sess.vs&&students.find(x=>x.id==sess.vs))||{id:'_prev',name:'Preview student',subjects:[tch().subject]}):null;return students.find(x=>x.id==sess.id)||(sess.pending?rawS.find(x=>x.id==sess.id):null)||null}
+const myExams=()=>{const m=cur();return m?exams.filter(e=>e.demo===true||(m.subjects||[]).includes(e.subject)):[]};
 const ls={get(k){try{return JSON.parse(localStorage.getItem(k)||'null')}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 let demo=false;
 let rawS=[],rawT=[];const isOk=x=>!x.approval||x.approval=='ok';
+const nameKey=x=>String(x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').split(/[^a-z0-9]+/).filter(Boolean).sort().join(' ');
+const hasSub=(s,t)=>(!!sess&&sess.role=='t'&&exams.some(e=>e.demo===true&&e.open))||(s.subjects||[]).some(z=>z==t.subject||(t.more||[]).includes(z));
 const CLASSES=['Grade 4','Grade 5','Grade 6','Grade 7','Grade 8','Grade 9','Grade 10','Grade 11','Grade 12','Form 1','Form 2','Form 3','Form 4'];
 const allSub=x=>{if(x&&x.cls&&x.all){const c=Object.assign({},x);Object.defineProperty(c,'subjects',{get:()=>subjects(),enumerable:true});return c}return x};
 function migrate(D){
@@ -807,6 +890,7 @@ function demoDb(){
 function rd(){if(!ready)return;try{window.__apCheck&&window.__apCheck()}catch(e){}const v=S.v;if(v=='join'){if(!!exams.find(x=>x.id==S.xid)!==!!S.fnd)draw();return}if(v=='help'){hlp();return}if(v=='watch'){updWatch();return}if(v=='wlist'){updWlist();return}if(v=='home'||v=='exams'||v=='studs'||v=='results')draw()}
 async function init(){
  try{db=await claude.use('db')}catch(e){db=null}
+ try{if(window.__adnSb){const h=await window.__adnSb();if(h){db=h;demo=true}}}catch(e){}
  if(!db){db=demoDb();demo=true}
  let gs=null;try{gs=JSON.parse(sessionStorage.getItem('hx_gsess')||'null')}catch(e){}
  const xh=(location.hash.match(/[#&]x=([\w-]+)/)||[])[1];
@@ -856,7 +940,7 @@ function draw(){
  else if(t)h=S.v=='studs'?tStuds():tHome();
  else h=S.v=='exams'?sExams():sProg();
  const open=(t?mine():myExams()).filter(e=>e.open).length;
- a.innerHTML=`<div class="shell"><aside><button type="button" class="mx" data-a="menu" aria-label="Close menu"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><div class="brand"><img src="${LOGO}" alt="ADN Online Tuition by Quo Vadis Youth Hub"><small>Online exams</small></div>${nav()}<div class="who"><div class="fc"><span>Exams open</span><b>${open}</b></div><div class="r2">${demo?'Demo data · ':''}${esc(who())}</div></div></aside><div id="mbk" data-a="menu"></div><div id="mtop"><button data-a="menu" aria-label="Menu">${ic('menu')}</button><img class="mlogo" src="${LOGO}" alt="ADN Online Tuition by Quo Vadis Youth Hub"><span></span>${t?bellBtn("bell-m"):""}</div><main><div class="tt">${t?bellBtn("bell-d"):""}${seg()}</div>${h}</main></div>`;
+ a.innerHTML=`<div class="shell"><aside><button type="button" class="mx" data-a="menu" aria-label="Close menu"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><div class="brand"><img src="${LOGO}" alt="ADN Online Tuition by Quo Vadis Youth Hub"><small>Online exams</small></div>${nav()}<div class="who"><div class="fc"><span>Exams open</span><b>${open}</b></div><div class="r2">${(demo&&!window.__sbOn)?'Demo data · ':''}${esc(who())}</div></div></aside><div id="mbk" data-a="menu"></div><div id="mtop"><button data-a="menu" aria-label="Menu">${ic('menu')}</button><img class="mlogo" src="${LOGO}" alt="ADN Online Tuition by Quo Vadis Youth Hub"><span></span>${t?bellBtn("bell-m"):""}</div><main><div class="tt">${t?bellBtn("bell-d"):""}${seg()}</div>${h}</main></div>`;
 }
 /* ---------- sign in ---------- */
 function loginV(){
@@ -867,14 +951,14 @@ function loginV(){
  const dd=(id,l,opts,sel)=>`<div class="a2-f"><label for="${id}">${l}</label><select id="${id}"${id=='f_role'?' data-title="Choose your role"':''}>${opts.map(o=>`<option value="${esc(o[0])}" ${o[0]==sel?'selected':''}>${esc(o[1])}</option>`).join('')}</select></div>`;
  let fl='';
  if(r=='s'){
-  fl=reg?fld('f_name','Full name','e.g. Mary Wanjiku','text','autocomplete="name" maxlength="40"','user')+fld('f_pin','Create a PIN','At least 4 characters','password','maxlength="20"','lock')+fld('f_pin2','Confirm PIN','Type the PIN again','password','maxlength="20"','lock'):fld('f_name','Full name','e.g. Mary Wanjiku','text','autocomplete="name" maxlength="40"','user')+fld('f_pin','PIN','••••','password','maxlength="20"','lock');
+  fl=reg?fld('f_name','Full name','e.g. Mary Wanjiku','text','autocomplete="name" maxlength="40"','user')+fld('f_pin','Create a PIN','At least 4 characters','password','maxlength="20"','lock')+fld('f_pin2','Confirm PIN','Type the PIN again','password','maxlength="20"','lock'):fld('f_name','Full name','e.g. Mary Wanjiku','text','autocomplete="name" maxlength="40"','user')+fld('f_pin','PIN','First time? Type your name','password','maxlength="40"','lock');
  }else{
   const pre=['English','Kiswahili','Mathematics','Physics','Chemistry','Biology','French','German','Computer Studies'],all=[...subs,...pre.filter(x=>!subs.includes(x))];
-  fl=reg?fld('f_name','Your name','e.g. Jane Wanjiru','text','maxlength="40"','user')+fld('f_pin','Create a PIN','At least 4 characters','password','maxlength="20"','lock')+fld('f_pin2','Confirm PIN','Type the PIN again','password','maxlength="20"','lock'):fld('f_name','Your name','e.g. Jane Wanjiru','text','maxlength="40"','user')+fld('f_pin','PIN','••••','password','maxlength="20"','lock');
+  fl=reg?fld('f_name','Your name','e.g. Jane Wanjiru','text','maxlength="40"','user')+fld('f_pin','Create a PIN','At least 4 characters','password','maxlength="20"','lock')+fld('f_pin2','Confirm PIN','Type the PIN again','password','maxlength="20"','lock'):fld('f_name','Your name','e.g. Jane Wanjiru','text','maxlength="40"','user')+fld('f_pin','PIN','First time? Type your name','password','maxlength="40"','lock');
  }
  const side=r=='s'?{h:'Sit your exams.<br>See your score instantly.',l:['Get your results as soon as the whole class has finished','Track your progress over time']}:{h:'Create exams.<br>Watch results come in live.',l:['Build a quiz in minutes','See who has submitted in real time','Rank and review every student']};
- const hint=r=='t'&&!reg?`<div class="a2-note"><b>Test teacher logins</b><br>Name <b>Esther</b> · PIN <b>4821</b> · English<br>Name <b>Hope</b> · PIN <b>7359</b> · CRE<br>Name <b>Physics Teacher</b> · PIN <b>5126</b> · Physics<br>Name <b>Chemistry Teacher</b> · PIN <b>8043</b> · Chemistry</div>`:'';
- return`<div class="auth2" data-m="${reg?'reg':'in'}"><div class="a2-side"><img class="a2-logo" src="${LOGO}" alt="ADN Online Tuition by Quo Vadis Youth Hub"><h2>${side.h}</h2><ul>${side.l.map(x=>`<li><span>${sv('ok',14)}</span>${x}</li>`).join('')}</ul></div><div class="a2-form"><div class="a2-tabs" role="tablist"><i></i><button type="button" class="a2-tab ${reg?'':'on'}" data-lm="in" role="tab">Sign in</button><button type="button" class="a2-tab ${reg?'on':''}" data-lm="reg" role="tab">Create account</button></div><div class="a2-body"><h1>${reg?'Create your account':'Welcome back'}</h1><p class="a2-sub">${r=='s'?(reg?'Enter your details. Next you choose your subjects. Your teacher approves your request before you can sign in.':'Sign in with your full name and PIN.'):(reg?'Enter your name and create a PIN. Next you choose the subject you teach. The administrator approves your request before you can sign in.':'Sign in to manage your exams.')}</p>${dd('f_role','I am a',[['s','Student'],['t','Teacher']],r)}${fl}<div class="err a2-err" id="er" role="alert"></div><button type="button" class="p a2-go" data-a="lg"><span>${reg?'Create account':'Sign in'}</span>${sv('arrow',18)}</button>${hint}</div></div></div>`;
+ const hint=r=='t'&&!reg&&!window.__sbOn?`<div class="a2-note"><b>Test teacher logins</b><br>Name <b>Esther</b> · PIN <b>4821</b> · English<br>Name <b>Hope</b> · PIN <b>7359</b> · CRE<br>Name <b>Physics Teacher</b> · PIN <b>5126</b> · Physics<br>Name <b>Chemistry Teacher</b> · PIN <b>8043</b> · Chemistry</div>`:'';
+ return`<div class="auth2" data-m="${reg?'reg':'in'}"><div class="a2-side"><img class="a2-logo" src="${LOGO}" alt="ADN Online Tuition by Quo Vadis Youth Hub"><h2>${side.h}</h2><ul>${side.l.map(x=>`<li><span>${sv('ok',14)}</span>${x}</li>`).join('')}</ul></div><div class="a2-form"><div class="a2-tabs" role="tablist"><i></i><button type="button" class="a2-tab ${reg?'':'on'}" data-lm="in" role="tab">Sign in</button><button type="button" class="a2-tab ${reg?'on':''}" data-lm="reg" role="tab">Create account</button></div><div class="a2-body"><h1>${reg?'Create your account':'Welcome back'}</h1><p class="a2-sub">${r=='s'?(reg?'Enter your details. Next you choose your subjects. Your teacher approves your request before you can sign in.':'Sign in with your full name, in any order. First time? Your name is your PIN until you create a new one.'):(reg?'Enter your name and create a PIN. Next you choose the subject you teach. The administrator approves your request before you can sign in.':'Sign in to manage your exams.')}</p>${dd('f_role','I am a',[['s','Student'],['t','Teacher']],r)}${fl}<div class="err a2-err" id="er" role="alert"></div><button type="button" class="p a2-go" data-a="lg"><span>${reg?'Create account':'Sign in'}</span>${sv('arrow',18)}</button>${hint}</div></div></div>`;
 }
 function joinV(){
  const e=exams.find(x=>x.id==S.xid);S.fnd=!!e;
@@ -895,43 +979,44 @@ async function doJoin(){
 addEventListener('hashchange',()=>{if(/[#&](x=|teacher\b)/.test(location.hash))location.reload()});
 async function doLogin(){
  const g=id=>($('#'+id)?$('#'+id).value:'').trim(),er=m=>{const e=$('#er');if(e)e.textContent=m},r=S.role||'s',reg=S.lm=='reg',pin=g('f_pin');
- if(pin.length<4)return er('Your PIN must be at least 4 characters.');
+ if(reg&&pin.length<4)return er('Your PIN must be at least 4 characters.');
  try{
  if(r=='s'){
   const nn=x=>String(x||'').toLowerCase().replace(/\s+/g,' ').trim();
   const name=g('f_name').replace(/[<>&"]/g,'').replace(/\s+/g,' ');
   if(name.length<2)return er('Enter your full name.');
-  let id;
+  let id,pend=false;
   if(reg){
    if(pin!==g('f_pin2'))return er('The two PINs do not match. Type the same PIN twice.');
-   const dup=rawS.find(x=>nn(x.name)==nn(name)&&x.approval!='declined');
+   const dup=rawS.find(x=>nameKey(x.name)==nameKey(name)&&x.approval!='declined');
    if(dup)return er(dup.approval=='pending'?'A request with that name is already waiting for approval.':'A student with that name is already registered. Sign in instead, or add your second name or an initial so your name is different.');
    let n0=0;rawS.forEach(x=>{const m=/^EXM-\d{4}-(\d+)$/.exec(x.adm||'');if(m)n0=Math.max(n0,+m[1])});
    const adm='EXM-'+new Date().getFullYear()+'-'+String(n0+1).padStart(3,'0');id='s_'+slug(adm);
    const rec={name,adm,pin:await hp(pin),subjects:[],approval:'pending',reqAt:Date.now(),ts:Date.now()};
    await db.collection('students').doc(id).set(rec);const k=rawS.findIndex(x=>x.id==id);if(k<0)rawS.push({id,...rec});else rawS[k]={id,...rec};
-   S.lm='in';S.fv={f_name:name};draw();if(window.__pickSubs)window.__pickSubs('s',id);else window.__xpPop&&window.__xpPop('Request sent','Your account is waiting for your teacher to approve it. When it is approved, sign in with your full name and your PIN.','OK');return;
+   pend=true;
   }else{
-   const hits=[];for(const x of rawS){if(nn(x.name)==nn(name)&&await chk(x.pin,pin))hits.push(x)}
-   const live=hits.filter(x=>x.approval!='declined');
-   if(!hits.length)return er('Name or PIN is not correct.');
+   const cands=rawS.filter(x=>nameKey(x.name)==nameKey(name)),hits=[];
+    for(const x of cands){if(x.setPin&&!x.pin){if(!pin||nameKey(pin)==nameKey(name))hits.push(x)}else if(pin&&await pinOk('students',x,pin))hits.push(x)}
+    const live=hits.filter(x=>x.approval!='declined');
+    if(!hits.length)return er(window.__sbLocked?'Too many wrong tries. Please wait 10 minutes, then try again.':(!pin&&cands.length?'Enter your PIN.':'Name or PIN is not correct.'));
    if(!live.length)return er('Your teacher did not approve this request. Please speak to your teacher.');
    if(live.length>1)return er('Another student has the same name and PIN. Ask your teacher to change your PIN.');
-   if(live[0].approval=='pending')return er('Please wait. The teachers of the subjects you chose must approve you before you can open your portal.');
-   id=live[0].id}
-  sess={role:'s',id};
+   if(live[0].approval=='pending')pend=true;
+   id=live[0].id;if(live[0].setPin&&!live[0].pin)await firstTok('students',id)}
+  sess={role:'s',id};if(pend)sess.pending=true;
  }else{
   const name=g('f_name').replace(/[<>&"]/g,'').replace(/\s+/g,' ');if(name.length<2)return er('Enter your name.');
-  const id='t_'+slug(name),ex=rawT.find(x=>x.id==id);
+  const ex=rawT.find(x=>nameKey(x.name)==nameKey(name)),id=ex?ex.id:'t_'+slug(name);let pendT=false;
   if(reg){if(pin!==g('f_pin2'))return er('The two PINs do not match. Type the same PIN twice.');
    if(ex&&ex.approval!='declined')return er(ex.approval=='pending'?'A request with that name is already waiting for approval.':'A teacher with that name is already registered. Sign in instead.');
    const rec={name,subject:'',pin:await hp(pin),approval:'pending',reqAt:Date.now(),ts:Date.now()};
    await db.collection('teachers').doc(id).set(rec);const k=rawT.findIndex(x=>x.id==id);if(k<0)rawT.push({id,...rec});else rawT[k]={id,...rec};
-   S.lm='in';S.fv={};draw();if(window.__pickSubs)window.__pickSubs('t',id);else window.__xpPop&&window.__xpPop('Request sent','Your account is waiting for the administrator to approve it. You can sign in as soon as it is approved.','OK');return;
-  }else{if(!ex||!(await chk(ex.pin,pin)))return er('Name or PIN is not correct.');
-   if(ex.approval=='pending')return er('Your request is still waiting for the administrator to approve it.');
+   pendT=true;
+  }else{if(!ex||!((ex.setPin&&!ex.pin)?(!pin||nameKey(pin)==nameKey(name)):(pin&&await pinOk('teachers',ex,pin))))return er(window.__sbLocked?'Too many wrong tries. Please wait 10 minutes, then try again.':(!pin&&ex?'Enter your PIN.':'Name or PIN is not correct.'));if(ex.setPin&&!ex.pin)await firstTok('teachers',ex.id);
+   if(ex.approval=='pending')pendT=true;
    if(ex.approval=='declined')return er('The administrator did not approve this request. Please contact the school office.')}
-  sess={role:'t',id};
+  sess={role:'t',id};if(pendT)sess.pending=true;
  }
  }catch(x){return er('Could not sign in. Please try again.')}
  ls.set('hx_sess',sess);isT=sess.role=='t';asStu=false;S={v:'home'};draw();
@@ -950,7 +1035,7 @@ document.addEventListener('change',e=>{const t=e.target;if(!t.closest||!t.closes
  if(t.id=='f_role'){a2go({role:t.value})}
  else if(t.id=='f_sub'){const w=document.querySelector('#f_sub_w');if(w){w.hidden=t.value!='__other';if(!w.hidden){const i=w.querySelector('input');if(i)i.focus()}}}});
 function signOut(){try{if(sess&&sess.role=='s'){const p=db.collection('presence').doc(sess.id).delete();if(p&&p.catch)p.catch(()=>{})}}catch(x){}stopLive();clearInterval(tmr);const wasG=sess&&sess.guest;sess=null;isT=false;asStu=false;if(wasG){try{sessionStorage.removeItem('hx_gsess')}catch(e){}}else ls.set('hx_sess',null);S={v:'login',role:'s',lm:'in'};draw()}
-async function addSub(){const m=cur(),v=$('#as')&&$('#as').value;if(!m||!v||m.id=='_prev')return;const req=[...new Set([...(m.reqSubs||[]),v])],u={reqSubs:req,reqAt:Date.now()};try{await db.collection('students').doc(m.id).update(u);const r=rawS.find(x=>x.id==m.id);if(r)Object.assign(r,u);Object.assign(m,u);window.__xpPop&&window.__xpPop('Wait for approval','Your request for '+v+' was sent to its teacher. The subject appears in your portal once the teacher approves you.','OK');draw()}catch(x){}}
+async function addSub(){const m=cur(),v=$('#as')&&$('#as').value;if(!m||!v||m.id=='_prev')return;const u={subjects:[...new Set([...(m.subjects||[]),v])]};try{await db.collection('students').doc(m.id).update(u);const r=rawS.find(x=>x.id==m.id);if(r)Object.assign(r,u);try{Object.assign(m,u)}catch(e){}draw()}catch(x){}}
 /* ---------- teacher ---------- */
 function tHome(){
  const me=tch(),ex=mine(),ids=new Set(ex.map(e=>e.id)),rs=results.filter(r=>ids.has(r.exam));
@@ -959,7 +1044,7 @@ function tHome(){
 }
 function tStuds(){
  const me=tch(),mi=new Set(mine().map(e=>e.id)),now=Date.now();
- const sts=students.filter(x=>(x.subjects||[]).includes(me.subject));
+ const sts=students.filter(x=>hasSub(x,me));
  const lv=live.filter(l=>mi.has(l.exam)&&now-l.ts<6e5).sort((a,b)=>b.ts-a.ts);
  const rows=sts.map(x=>{const rs=results.filter(r=>r.sid==x.id&&mi.has(r.exam)),av=rs.length?Math.round(rs.reduce((t,r)=>t+r.score/r.total,0)/rs.length*100):null;return{x,n:rs.length,av}}).sort((a,b)=>(b.av==null?-1:b.av)-(a.av==null?-1:a.av));
  const ra=rows.filter(r=>r.av!=null),ca=ra.length?Math.round(ra.reduce((t,r)=>t+r.av,0)/ra.length):0,tot=mine().length;
@@ -970,9 +1055,9 @@ function tStuds(){
 var build,save;
 function resV(){
  const e=exams.find(x=>x.id==S.rid);if(!e)return'<p class="mu">Exam not found.</p>';
- const r=results.filter(x=>x.exam==e.id).sort((a,b)=>b.score-a.score||a.ts-b.ts),avg=r.length?Math.round(r.reduce((s,x)=>s+x.score/x.total,0)/r.length*100):0;
- return`<h1>${esc(e.title)}</h1><p class="sub">${e.qs.length} questions</p><select id="rs" data-title="Choose an exam" style="max-width:320px;margin-bottom:14px">${mine().map(x=>`<option value="${x.id}" ${x.id==e.id?'selected':''}>${esc(x.title)}</option>`).join('')}</select><div class="kp"><div><small>Submitted</small><b>${r.length}</b></div><div><small>Average</small><b>${avg}%</b></div><div><small>Top score</small><b>${r.length?r[0].score+'/'+r[0].total:'–'}</b></div></div>
-<div class="card wrap rvt"><div class="rv-top"><div class="rv-ttl"><b>Student results</b><span class="rv-cnt" id="rvn">${r.length}</span></div><label class="rv-q"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><input id="rvq" type="search" placeholder="Search student" autocomplete="off" aria-label="Search students" value="${esc(S.rq||'')}"></label></div><div class="rv-scroll"><table class="tbl rv-tb"><thead><tr><th>#</th><th>Student</th><th>Score</th><th>%</th><th>Submitted</th><th>Answers</th></tr></thead><tbody>${r.map((x,i)=>{const pc=x.total?Math.round(x.score/x.total*100):0,tn=pc>=70?'hi':pc>=40?'mid':'lo',d=new Date(x.ts),q=(S.rq||'').trim().toLowerCase(),nm=String(x.name||'').toLowerCase();return`<tr data-nm="${esc(nm)}"${q&&!nm.includes(q)?' hidden':''}><td class="rv-n c-n"><span class="rv-rank r${i+1}">${i+1}</span></td><td class="c-who"><span class="rv-who"><span class="rv-av">${esc((x.name||'?').trim().charAt(0).toUpperCase())}</span><b>${esc(x.name)}</b></span></td><td class="c-sc"><div class="rv-scw"><b class="rv-sc">${x.score}/${x.total}</b><span class="rv-meter ${tn}"><i style="width:${Math.max(0,Math.min(100,pc))}%"></i></span>${x.hold?'<span class="mu rv-prov">Provisional</span>':''}</div></td><td class="c-pc"><span class="rv-pc ${tn}">${pc}%</span></td><td class="c-dt"><div class="rv-dt"><b>${d.toLocaleDateString([],{day:'numeric',month:'short'})}</b><span>${d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</span></div></td><td class="c-ans">${ansDet(e,x)}</td></tr>`}).join('')||'<tr><td colspan="6" class="rv-none"><b>No submissions yet</b><span>Results appear here as students finish.</span></td></tr>'}</tbody></table></div></div>`;
+ const allr=results.filter(x=>x.exam==e.id),cl=[...new Set(allr.map(clsOf))].filter(c=>c&&c!='—').sort(),r=allr.filter(x=>!S.rcls||clsOf(x)==S.rcls).sort((a,b)=>b.score-a.score||a.ts-b.ts),avg=r.length?Math.round(r.reduce((s,x)=>s+x.score/x.total,0)/r.length*100):0;
+ return`<h1>${esc(e.title)}</h1><p class="sub">${e.qs.length} questions</p><select id="rs" data-title="Choose an exam" style="max-width:320px;margin-bottom:14px">${mine().map(x=>`<option value="${x.id}" ${x.id==e.id?'selected':''}>${esc(x.title)}</option>`).join('')}</select>${clsChips(cl,allr)}<div class="kp"><div><small>Submitted</small><b>${r.length}</b></div><div><small>Average</small><b>${avg}%</b></div><div><small>Top score</small><b>${r.length?r[0].score+'/'+r[0].total:'–'}</b></div></div>
+<div class="card wrap rvt"><div class="rv-top"><div class="rv-ttl"><b>Student results</b><span class="rv-cnt" id="rvn">${r.length}</span></div><label class="rv-q"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><input id="rvq" type="search" placeholder="Search student" autocomplete="off" aria-label="Search students" value="${esc(S.rq||'')}"></label></div><div class="rv-scroll"><table class="tbl rv-tb"><thead><tr><th>#</th><th>Student</th><th>Score</th><th>%</th><th>Submitted</th><th>Answers</th></tr></thead><tbody>${r.map((x,i)=>{const pc=x.total?Math.round(x.score/x.total*100):0,tn=pc>=70?'hi':pc>=40?'mid':'lo',d=new Date(x.ts),q=(S.rq||'').trim().toLowerCase(),nm=String(x.name||'').toLowerCase();return`<tr data-nm="${esc(nm)}"${q&&!nm.includes(q)?' hidden':''}><td class="rv-n c-n"><span class="rv-rank r${i+1}">${i+1}</span></td><td class="c-who"><span class="rv-who"><span class="rv-av">${esc((x.name||'?').trim().charAt(0).toUpperCase())}</span><b>${esc(x.name)}</b>${clsTag(x)}</span></td><td class="c-sc"><div class="rv-scw"><b class="rv-sc">${x.score}/${x.total}</b><span class="rv-meter ${tn}"><i style="width:${Math.max(0,Math.min(100,pc))}%"></i></span>${x.hold?'<span class="mu rv-prov">Provisional</span>':''}${x.pen?`<span class="mu rv-prov" style="color:#d64545">−${x.pen} cheating</span>`:''}</div></td><td class="c-pc"><span class="rv-pc ${tn}">${pc}%</span></td><td class="c-dt"><div class="rv-dt"><b>${d.toLocaleDateString([],{day:'numeric',month:'short'})}</b><span>${d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</span></div></td><td class="c-ans">${ansDet(e,x)}</td></tr>`}).join('')||'<tr><td colspan="6" class="rv-none"><b>No submissions yet</b><span>Results appear here as students finish.</span></td></tr>'}</tbody></table></div></div>`;
 }
 /* ---------- student ---------- */
 function sProg(){
@@ -981,13 +1066,13 @@ function sProg(){
  const all=exams.filter(e=>subs.includes(e.subject)),done=all.filter(e=>myR.some(r=>r.exam==e.id));
  const sr=myR.filter(r=>!r.hold&&all.some(e=>e.id==r.exam)),avg=sr.length?Math.round(sr.reduce((t,r)=>t+r.score/r.total,0)/sr.length*100):0,best=sr.length?Math.max(...sr.map(r=>Math.round(r.score/r.total*100)))+'%':'–';
  const cards=subs.map(sb=>{
-  const ex=exams.filter(e=>e.subject==sb),ids=new Set(ex.map(e=>e.id)),tc=teachers.find(t=>t.subject==sb);
+  const ex=exams.filter(e=>e.subject==sb),ids=new Set(ex.map(e=>e.id)),tc=teachers.find(t=>t.subject==sb||(t.more||[]).includes(sb));
   const rs=ex.map(e=>({e,r:myR.find(r=>r.exam==e.id),l:lv.find(l=>l.exam==e.id)})),dn=rs.filter(x=>x.r).length,pct=ex.length?Math.round(dn/ex.length*100):0;
   const cls=students.filter(x=>(x.subjects||[]).includes(sb)),av=x=>{const r=results.filter(q=>!q.hold&&q.sid==x.id&&ids.has(q.exam));return r.length?r.reduce((t,q)=>t+q.score/q.total,0)/r.length:null},mv=av(me),rk=mv==null?null:1+cls.filter(x=>x.id!=me.id&&av(x)!=null&&av(x)>mv).length,rn=cls.filter(x=>av(x)!=null).length;
-  const rows=rs.map(x=>`<div class="xr"><div class="g"><b>${esc(x.e.title)}</b></div>${x.r&&x.r.hold?'<span class="pill lvp">Submitted · results soon</span>':x.r?`<span class="pill on">${x.r.score}/${x.r.total} · ${Math.round(x.r.score/x.r.total*100)}%</span>`:x.l?`<span class="pill lvp">In progress ${x.l.answered}/${x.l.total}</span>`:`<span class="pill">${x.e.open?'Not taken':'Closed'}</span>`}</div>`).join('')||'<p class="mu" style="margin:8px 0 0">No exams yet for this subject.</p>';
-  return`<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:12px"><div><h2 style="margin:0;font-size:20px">${esc(sb)}</h2><span class="mu">${tc?'Teacher · '+esc(tc.name):''}</span></div>${rk?`<span class="pill on">Rank ${rk} of ${rn}</span>`:''}</div><div class="row" style="justify-content:space-between;font-size:13.5px;font-weight:650"><span>${dn} of ${ex.length} exams done</span><span>${pct}%</span></div><div class="pg" style="margin:8px 0 6px"><u style="width:${pct}%"></u></div>${rows}</div>`}).join('');
+  const rows=rs.map(x=>`<div class="xr"><div class="g"><b>${esc(x.e.title)}</b></div>${x.r&&x.r.hold?'<span class="pill lvp">Submitted · results soon</span>':x.r?`<span class="pill on">${x.r.score}/${x.r.total}</span>`:x.l?`<span class="pill lvp">In progress ${x.l.answered}/${x.l.total}</span>`:`<span class="pill">${x.e.open?'Not taken':'Closed'}</span>`}</div>`).join('')||'<p class="mu" style="margin:8px 0 0">No exams yet for this subject.</p>';
+  return`<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:12px"><div><h2 style="margin:0;font-size:20px">${esc(sb)}</h2><span class="mu">${tc?'Teacher · '+esc(tc.name):''}</span></div>${rk?`<span class="pill on">Rank ${rk} of ${rn}</span>`:''}</div><div class="row" style="justify-content:space-between;font-size:13.5px;font-weight:650"><span>${dn} of ${ex.length} exams done</span></div><div class="pg" style="margin:8px 0 6px"><u style="width:${pct}%"></u></div>${rows}</div>`}).join('');
  const avail=subjects().filter(x=>!subs.includes(x)&&!(me.reqSubs||[]).includes(x));
- return`<h1>My progress</h1><p class="sub">${esc(me.name)}${me.cls?' · '+esc(me.cls):''} · your results update as you and your class finish exams. <span class="lv">Live</span></p><div class="kp"><div><small>Exams done</small><b>${done.length}/${all.length}</b></div><div><small>Average</small><b>${avg}%</b></div><div><small>Best score</small><b>${best}</b></div></div>${window.__mx?__mx.subjCard(me,myR):''}${cards||'<div class="card mu" style="text-align:center">You have not chosen a subject yet.</div>'}${avail.length&&me.id!='_prev'?`<div class="card"><label style="margin-top:0">Add another subject</label><div class="row" style="gap:10px"><select id="as" style="flex:1">${avail.map(x=>`<option>${esc(x)}</option>`).join('')}</select><button class="p" data-a="addsub">Add</button></div></div>`:''}`;
+ return`<h1>My progress</h1><p class="sub">${esc(me.name)}${me.cls?' · '+esc(me.cls):''} · your results update as you and your class finish exams. <span class="lv">Live</span></p><div class="kp"><div><small>Exams done</small><b>${done.length}/${all.length}</b></div><div><small>Total marks</small><b>${sr.reduce((t,r)=>t+r.score,0)}/${sr.reduce((t,r)=>t+r.total,0)}</b></div><div><small>Best score</small><b>${(()=>{const b=sr.slice().sort((a,c)=>c.score/c.total-a.score/a.total)[0];return b?b.score+'/'+b.total:'–'})()}</b></div></div>${window.__mx?__mx.subjCard(me,myR):''}${cards||'<div class="card mu" style="text-align:center">You have not chosen a subject yet.</div>'}${avail.length&&me.id!='_prev'?`<div class="card"><label style="margin-top:0">Add another subject</label><div class="row" style="gap:10px"><select id="as" style="flex:1">${avail.map(x=>`<option>${esc(x)}</option>`).join('')}</select><button class="p" data-a="addsub">Add</button></div></div>`:''}`;
 }
 function sExams(){
  const me=cur();if(!me)return'<p class="sub">Loading…</p>';
@@ -1049,7 +1134,7 @@ W('Explain six ways in which King David promoted the worship of Yahweh in Israel
 W('Outline six evils condemned by Prophet Jeremiah during the Temple Sermon (Jeremiah 7:1–8:3).','False trust that the temple would protect them; oppression of foreigners, orphans and widows; shedding innocent blood; stealing, adultery and swearing falsely; idolatry such as burning incense to Baal and worshipping the Queen of Heaven; child sacrifice in the valley of Hinnom; making the temple a den of robbers; refusing to listen to God and His prophets; worshipping the sun, moon and stars.',[1,'false security|trust|deceptive|temple would|den of robbers','False trust that the temple would protect them while they did evil'],[1,'oppress|orphan|widow|alien|foreigner|stranger|fatherless','Oppression of foreigners, orphans and widows'],[1,'innocent blood|murder|kill','Murder and shedding innocent blood'],[1,'steal|theft|adultery|swear|false oath|lying','Stealing, adultery and swearing falsely'],[1,'idol|baal|queen of heaven|other gods','Idolatry, such as worshipping Baal and the Queen of Heaven'],[1,'child sacrifice|children|sons and daughters|hinnom|topheth','Child sacrifice in the valley of Hinnom']),
 W('State five ways in which Peter\'s life was transformed on the Day of Pentecost (Acts 2:14–40).','He was filled with the Holy Spirit; he became bold and addressed the crowd; he interpreted the scriptures with understanding; he testified that Jesus had risen and is Lord and Christ; he called people to repent and be baptised; he became the spokesman and leader of the apostles; he preached with power so that many believed.',[1,'holy spirit|tongues|filled','He was filled with the Holy Spirit'],[1,'bold|courage|fearless|confiden|stood up|no longer afraid','He became bold and addressed the crowd without fear'],[1,'scripture|joel|david|prophe|interpret|psalm','He understood and interpreted the scriptures'],[1,'resurrect|risen|rose|witness|testif|messiah|christ','He witnessed that Jesus had risen and is Lord and Christ'],[1,'repent|baptis|baptiz|forgiveness','He called people to repent and be baptised'])]}
 ];
-function qviewV(){const e=exams.find(x=>x.id==S.xid);if(!e)return'<p class="mu">Exam not found.</p><button data-a="home">Back</button>';const tot=e.qs.reduce((s,q)=>s+qMax(q),0);return`<button class="g" data-a="home" style="margin-bottom:8px">← Back to exams</button><h1>${esc(e.title)}</h1><p class="sub">${e.qs.length} question${e.qs.length==1?'':'s'} · ${tot} marks${e.mins?' · '+e.mins+' min':''}</p>${e.qs.map((q,i)=>`<div class="card q"><span class="n">Question ${i+1} · ${qMax(q)} mark${qMax(q)==1?'':'s'}</span><p style="white-space:pre-wrap">${esc(q.q)}</p>${window.__mx?__mx.qimgs(q):''}${q.k?'<div class="mu" style="margin-bottom:6px">Marking points</div>':''}${q.o?q.o.map((o,j)=>`<div class="opt ${j===q.c?'ok':''}" style="height:auto;margin-top:6px"><i>${j===q.c?'✓':''}</i><span><b>${String.fromCharCode(65+j)}</b> · ${esc(o)}</span></div>`).join(''):q.ac?`<div class="opt ok" style="height:auto;margin-top:6px"><i>✓</i><span>Accepted: ${esc(q.ac.join(' or '))}${q.un?' '+esc(q.un):''}</span></div>`:''}${(q.k||[]).map(p=>`<div class="opt ok" style="height:auto;margin-top:6px"><i>${p.m}</i><span>${esc(p.x)}</span></div>`).join('')}<div class="note" style="margin-top:8px"><b>Model answer:</b> ${esc(q.mo)}</div></div>`).join('')}<div class="row"><button data-a="res" data-id="${e.id}">Results</button></div>`}
+function qviewV(){const e=exams.find(x=>x.id==S.xid);if(!e)return'<p class="mu">Exam not found.</p><button data-a="home">Back</button>';const tot=e.qs.reduce((s,q)=>s+qMax(q),0);return`<button class="g" data-a="home" style="margin-bottom:8px">← Back to exams</button><h1>${esc(e.title)}</h1><p class="sub">${e.qs.length} question${e.qs.length==1?'':'s'} · ${tot} marks${e.mins?' · '+e.mins+' min':''}</p>${e.qs.map((q,i)=>`<div class="card q"><span class="n">Question ${i+1} · ${qMax(q)} mark${qMax(q)==1?'':'s'}</span>${psg(q,i,e)}<p style="white-space:pre-wrap">${esc(q.q)}</p>${window.__mx?__mx.qimgs(q):''}${q.k?'<div class="mu" style="margin-bottom:6px">Marking points</div>':''}${q.o?q.o.map((o,j)=>`<div class="opt ${j===q.c?'ok':''}" style="height:auto;margin-top:6px"><i>${j===q.c?'✓':''}</i><span><b>${String.fromCharCode(65+j)}</b> · ${esc(o)}</span></div>`).join(''):q.ac?`<div class="opt ok" style="height:auto;margin-top:6px"><i>✓</i><span>Accepted: ${esc(q.ac.join(' or '))}${q.un?' '+esc(q.un):''}</span></div>`:''}${(q.k||[]).map(p=>`<div class="opt ok" style="height:auto;margin-top:6px"><i>${p.m}</i><span>${esc(p.x)}</span></div>`).join('')}<div class="note" style="margin-top:8px"><b>Model answer:</b> ${esc(q.mo)}</div></div>`).join('')}<div class="row"><button data-a="res" data-id="${e.id}">Results</button></div>`}
 function paperBtns(){const me=tch(),m=PAPERS.filter(x=>x.s.test(me.subject)),l=m.length?m:PAPERS;return`<div class="card"><b>Kenya Form 3 papers · self-marking</b><div class="mu" style="margin:4px 0 10px">Students write answers in their own words. The system gives marks for each correct point and explains every mark.</div><div class="row">${l.map(x=>`<button class="sm" data-a="ldp" data-id="${x.id}" ${mine().some(e=>e.title==x.title)?'disabled':''}>${mine().some(e=>e.title==x.title)?'Added · ':'+ '}${esc(x.title.split(' · ')[0])}</button>`).join('')}</div></div>`}
 async function loadPaper(id){const x=PAPERS.find(y=>y.id==id);if(!x)return;try{await db.collection('exams').doc('e'+Date.now().toString(36)).set({title:x.title,mins:x.mins,open:true,ts:Date.now(),tid:sess.id,subject:tch().subject,qs:x.qs});draw()}catch(e){}}
 
@@ -1061,7 +1146,7 @@ function start(id){
   try{window.__exam.welcome()}catch(x){}
 }
 function begin(){
-  if(S.v!='brief')return;const e=S.e;S.v='take';S.end=e.mins?Date.now()+e.mins*6e4:0;draw();window.scrollTo(0,0);
+  if(S.v!='brief')return;const e=S.e;if(e.start&&Date.now()<e.start-300)return;S.v='take';S.end=e.mins?(e.start?e.start+e.mins*6e4:Date.now()+e.mins*6e4):0;draw();window.scrollTo(0,0);
   clearInterval(tmr);if(S.end)tmr=setInterval(tick,1000);logEv('Started the exam');liveW();try{window.__exam.began()}catch(x){}
 }
 function briefV(){
@@ -1074,16 +1159,16 @@ function stopLive(){if(S.v!='take'&&S.v!='brief')return;try{if(S.sid&&S.e&&!(isT
 function tick(){const t=$('#tm');if(!t||S.v!='take'){clearInterval(tmr);return}const s=Math.max(0,Math.round((S.end-Date.now())/1e3));t.textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0');if(!s){clearInterval(tmr);submit(true)}}
 function take(){
   const e=S.e,n=S.ans.filter(ansd).length;
-  return`<div id="bw"><div class="bar"><b>${n}/${e.qs.length}</b><div class="pr"><u style="width:${n/e.qs.length*100}%"></u></div>${S.end?'<b id="tm">…</b>':''}</div><h2 style="margin-bottom:14px">${esc(e.title)}</h2>${e.qs.map((q,i)=>`<div class="card q"><span class="n">Question ${i+1} of ${e.qs.length}</span><p style="white-space:pre-wrap">${esc(q.q)}</p>${window.__mx?__mx.qimgs(q):''}${qbox(q,i)}${window.__mx?__mx.workUI(q,i):''}<button class="g sm rpq" data-a="rpt" data-q="${i}">Problem with this question? Tell Student helper</button></div>`).join('')}<div class="err" id="er"></div><button class="p" style="width:100%;min-height:50px" data-a="submit">Submit answers</button></div>`;
+  return`<div id="bw"><div class="bar"><b>${n}/${e.qs.length}</b><div class="pr"><u style="width:${n/e.qs.length*100}%"></u></div>${S.end?'<b id="tm">…</b>':''}</div><h2 style="margin-bottom:14px">${esc(e.title)}</h2>${e.qs.map((q,i)=>`<div class="card q"><span class="n">Question ${i+1} of ${e.qs.length}</span>${psg(q,i,e)}<p style="white-space:pre-wrap">${esc(q.q)}</p>${window.__mx?__mx.qimgs(q):''}${qbox(q,i)}${window.__mx?__mx.workUI(q,i):''}<button class="g sm rpq" data-a="rpt" data-q="${i}">Problem with this question? Tell Student helper</button></div>`).join('')}<div class="err" id="er"></div><button class="p" style="width:100%;min-height:50px" data-a="submit">Submit answers</button></div>`;
 }
 async function submit(auto){
  const e=S.e,un=S.ans.filter((x,i)=>!ansd(x)&&!(S.att&&S.att[i]&&S.att[i].length)).length;
  if(!auto&&un&&armed!='sub'){armed='sub';$('#er').textContent=un+' question'+(un==1?'':'s')+' not answered. Tap Submit again to finish anyway.';return}
  armed=null;clearInterval(tmr);
- const mm=e.qs.map((q,i)=>mark(q,S.ans[i])),score=mm.reduce((s,x)=>s+x.g,0),total=e.qs.reduce((s,q)=>s+qMax(q),0);S.mm=mm;
+ const mm=e.qs.map((q,i)=>mark(q,S.ans[i])),raw=mm.reduce((s,x)=>s+x.g,0),total=e.qs.reduce((s,q)=>s+qMax(q),0),cnt=(S.sx&&S.sx.cheats)||0,pen=(isT&&asStu)?0:Math.max(0,Math.min(e.penMax!=null?+e.penMax:5,cnt*(e.pen!=null?+e.pen:1))),score=Math.max(0,raw-pen);S.mm=mm;S.pen=pen;
  S.score=score;S.total=total;S.saved=null;
- const need=!!window.__aim&&window.__aim.items(e,S.ans).length>0,ts=Date.now(),preview=isT&&asStu;S.held=!preview;S.ai=(need&&!S.held)?'checking':'';
- const rec={exam:e.id,title:e.title,name:S.name,sid:S.sid,subject:e.subject||'',tid:e.tid||'',score,total,ts,ans:S.ans.slice(),at:S.ans.slice(),mm:mm.map(x=>x.g),ai:need?'pending':'none',hold:!preview};try{const _a=window.__mx&&__mx.attPack(S);if(_a)rec.att=_a}catch(_e){}
+ const need=!!window.__aim&&window.__aim.items(e,S.ans).length>0,ts=Date.now(),preview=isT&&asStu;S.held=!preview&&!((e.demo===true||e.instant===true)&&!need);S.ai=(need&&!S.held)?'checking':'';
+ const rec={exam:e.id,title:e.title,name:S.name,sid:S.sid,subject:e.subject||'',tid:e.tid||'',score,total,ts,ans:S.ans.slice(),at:S.ans.slice(),mm:mm.map(x=>x.g),pen,cheats:cnt,ai:need?'pending':'none',hold:!preview&&!((e.demo===true||e.instant===true)&&!need)};try{const _a=window.__mx&&__mx.attPack(S);if(_a)rec.att=_a}catch(_e){}
  if(!(isT&&asStu)){
   try{await db.collection('results').doc(e.id+'_'+S.sid).set(rec);S.saved=true;try{await db.collection('live').doc(S.sid+'_'+e.id).delete()}catch(y){}}catch(x){S.saved=false}
  }
@@ -1093,7 +1178,7 @@ async function submit(auto){
 function done(){
  if(S.held)return heldV();
  const e=S.e,p=Math.round(S.score/S.total*100);
- return`<div class="card big"><span class="mu">${esc(S.name)}, you scored</span><div class="sc">${S.score}/${S.total}</div><p style="font-size:18px;font-weight:650;margin:6px 0 0">${p}%</p>${S.ai=='checking'?'<div class="note" role="status" style="margin-top:10px">The AI is marking your answers against the marking scheme. Your score may change. Keep this page open.</div>':S.ai=='pending'?'<div class="note" role="status" style="margin-top:10px">The AI marking could not finish yet. This is a provisional score from keywords only'+(isT&&asStu?'.':'; it can be completed from your teacher’s page.')+'</div>':S.ai=='done'?'<p class="mu">Marked by AI, following your teacher’s marking scheme.</p>':''}${S.saved===false?'<div class="err">Your answers could not be sent to your teacher. Take a screenshot of this page and show them.</div>':isT&&asStu?'<p class="mu">Preview only, nothing was saved.</p>':'<p class="mu">Your result has been sent to your teacher.</p>'}</div><h2 style="margin:16px 0 10px">Review</h2>${e.qs.map((q,i)=>`<div class="card q"><span class="n">Question ${i+1}</span><p style="white-space:pre-wrap">${esc(q.q)}</p>${window.__mx?__mx.qimgs(q):''}${wrev(q,S.mm&&S.mm[i],S.ans[i])}${window.__mx?__mx.workView(S.att&&S.att[i]):''}</div>`).join('')}<button class="p" style="width:100%;margin-bottom:10px" data-a="etab" data-id="hist">See my exam history</button><button style="width:100%" data-a="home">See my progress</button>`;
+ return`<div class="card big"><span class="mu">${esc(S.name)}, you scored</span><div class="sc">${S.score}/${S.total}</div>${S.pen?`<p style="font-size:15px;font-weight:650;margin:6px 0 0;color:#d64545">Cheating penalty: −${S.pen} mark${S.pen==1?'':'s'}</p>`:''}${S.ai=='checking'?'<div class="note" role="status" style="margin-top:10px">The AI is marking your answers against the marking scheme. Your score may change. Keep this page open.</div>':S.ai=='pending'?'<div class="note" role="status" style="margin-top:10px">The AI marking could not finish yet. This is a provisional score from keywords only'+(isT&&asStu?'.':'; it can be completed from your teacher’s page.')+'</div>':S.ai=='done'?'<p class="mu">Marked by AI, following your teacher’s marking scheme.</p>':''}${S.saved===false?'<div class="err">Your answers could not be sent to your teacher. Take a screenshot of this page and show them.</div>':isT&&asStu?'<p class="mu">Preview only, nothing was saved.</p>':'<p class="mu">Your result has been sent to your teacher.</p>'}</div><h2 style="margin:16px 0 10px">Review</h2>${e.qs.map((q,i)=>`<div class="card q"><span class="n">Question ${i+1}</span>${psg(q,i,e)}<p style="white-space:pre-wrap">${esc(q.q)}</p>${window.__mx?__mx.qimgs(q):''}${wrev(q,S.mm&&S.mm[i],S.ans[i])}${window.__mx?__mx.workView(S.att&&S.att[i]):''}</div>`).join('')}<button class="p" style="width:100%;margin-bottom:10px" data-a="etab" data-id="hist">See my exam history</button><button style="width:100%" data-a="home">See my progress</button>`;
 }
 /* ---------- help requests (student -> teacher via Howie) ---------- */
 const openAl=()=>{if(!sess||!isT||asStu)return 0;const ids=new Set(mine().map(e=>e.id));return alerts.filter(a=>a.status=='open'&&(a.tid==sess.id||ids.has(a.exam))).length};
@@ -1185,7 +1270,7 @@ function wparts(){
   return{kp,st:st2,log:lg}}
 function wlRows(){
   const me=tch(),now=Date.now(),mi=new Set((isDevC()?exams:mine()).map(e=>e.id));
-  const sts=students.filter(x=>isDevC()||(x.subjects||[]).includes(me.subject)).map(x=>{const l=newest(x.id,q=>mi.has(q.exam)),p=presence.find(q=>q.id==x.id),on=pOn(p);return{x,l,p,on,k:l?0:on?1:2}}).sort((a,b)=>a.k-b.k||a.x.name.localeCompare(b.x.name));
+  const sts=students.filter(x=>isDevC()||hasSub(x,me)).map(x=>{const l=newest(x.id,q=>mi.has(q.exam)),p=presence.find(q=>q.id==x.id),on=pOn(p);return{x,l,p,on,k:l?0:on?1:2}}).sort((a,b)=>a.k-b.k||a.x.name.localeCompare(b.x.name));
   const kp=`<div class="kp"><div><small>Enrolled</small><b>${sts.length}</b></div><div><small>Online now</small><b>${sts.filter(r=>r.k<2).length}</b></div><div><small>In an exam</small><b>${sts.filter(r=>r.k==0).length}</b></div></div>`;
   const rows=sts.map(r=>{const st=r.k==0?`<span class="pill lvp"><i class="wl-dot"></i>In exam ${r.l.answered}/${r.l.total}</span>`:r.k==1?`<span class="pill on"><i class="wl-dot"></i>${r.p.away?'Tab in background':'Online'}</span>`:`<span class="pill"><i class="wl-dot"></i>Offline</span>`;
    const sub=r.k==0?esc(r.l.title):r.k==1?esc(WH[r.p.where]||'Browsing the portal'):(r.p?'Last seen '+ago(r.p.ts):'Has not signed in yet');
@@ -1263,7 +1348,7 @@ document.addEventListener('input',ev=>{
  if(ev.target.dataset&&ev.target.dataset.w!=null&&S.v=='take'){S.ans[+ev.target.dataset.w]=ev.target.value;clearTimeout(window._lw);window._lw=setTimeout(liveW,1500);const n=S.ans.filter(ansd).length,b=document.querySelector('.bar b'),u=document.querySelector('.bar .pr u');if(b)b.textContent=n+'/'+S.e.qs.length;if(u)u.style.width=n/S.e.qs.length*100+'%';return}
  if(ev.target.dataset&&ev.target.dataset.rp){S.rv=S.rv||{};S.rv[ev.target.dataset.rp]=ev.target.value;return}
  const t=ev.target,k=t.dataset.i;if(!k||S.v!='build')return;const d=S.d;
- if(k=='title')d.title=t.value;else if(k=='mins')d.mins=t.value;else if(k=='q')d.qs[+t.dataset.q].q=t.value;
+ if(k=='title')d.title=t.value;else if(k=='mins')d.mins=t.value;else if(k=='subj')d.subj=t.value;else if(k=='q')d.qs[+t.dataset.q].q=t.value;
 });
 addEventListener('pointerdown',function(e){var t=e.target.closest&&e.target.closest('.seg2,#mth');if(t){var r=t.getBoundingClientRect();window._thp={x:e.clientX||r.left+r.width/2,y:e.clientY||r.top+r.height/2}}},true);
 (function(){const _s=setTheme,d=document.documentElement;
@@ -1735,7 +1820,7 @@ let voiceOn=false,busy=false,gKey='',synth=window.speechSynthesis||null;
 function nav(a){const b=document.querySelector('.nav[data-a="'+a+'"]');if(b)b.click();if(innerWidth<700)toggle(false)}
 function ctx(){
  if(!(typeof sess!=='undefined'&&sess)||!document.querySelector('aside'))return{k:'out'};
- if(isT&&!asStu){const me=tch(),ex=mine(),ids=new Set(ex.map(e=>e.id)),rs=results.filter(r=>ids.has(r.exam)),sts=students.filter(s=>(s.subjects||[]).includes(me.subject)),now=Date.now(),lv=live.filter(l=>ids.has(l.exam)&&now-l.ts<6e5);return{k:'t',me,ex,ids,rs,sts,lv}}
+ if(isT&&!asStu){const me=tch(),ex=mine(),ids=new Set(ex.map(e=>e.id)),rs=results.filter(r=>ids.has(r.exam)),sts=students.filter(s=>hasSub(s,me)),now=Date.now(),lv=live.filter(l=>ids.has(l.exam)&&now-l.ts<6e5);return{k:'t',me,ex,ids,rs,sts,lv}}
  const me=cur()||{id:'',name:'Student',subjects:[]},all=myExams(),myR=results.filter(r=>!r.hold&&r.sid==me.id&&all.some(e=>e.id==r.exam)),done=all.filter(e=>results.some(r=>r.sid==me.id&&r.exam==e.id)),todo=all.filter(e=>e.open&&!done.includes(e));
  return{k:'s',me,all,myR,done,todo}}
 const stAvg=(c,s)=>{const r=results.filter(x=>x.sid==s.id&&c.ids.has(x.exam));return r.length?av(r):null};
@@ -1959,7 +2044,7 @@ const api={
  handle(raw,c,q){
   const has=re=>re.test(q);
   if(c.k==='t'){
-   if(has(/\b(watch|observe|monitor|supervise)\b/)){const on=students.filter(x=>(x.subjects||[]).includes(c.me.subject)&&pOn(presence.find(p=>p.id==x.id))),m=on.find(x=>x.name.toLowerCase().split(' ').some(w=>w.length>2&&q.includes(w)))||(on.length==1?on[0]:null);
+   if(has(/\b(watch|observe|monitor|supervise)\b/)){const on=students.filter(x=>hasSub(x,c.me)&&pOn(presence.find(p=>p.id==x.id))),m=on.find(x=>x.name.toLowerCase().split(' ').some(w=>w.length>2&&q.includes(w)))||(on.length==1?on[0]:null);
     if(m)return{text:'Opening '+m.name+'\u2019s screen, read-only.',run:()=>{const l=newest(m.id);S={v:'watch',wk:m.id,wname:m.name,wex:l?l.exam:'',wsid:m.id};draw();wbeat()}};
     return{text:on.length?'Who should I open? Online now: '+on.map(x=>x.name).join(', ')+'.':'Nobody is online right now.',actions:[H().act('Open Watch',()=>{const b=$('.nav[data-a="wlist"]');if(b)b.click()})]}}
    if(has(/\b(help requests?|issues?|alerts?|flagged|raised|problems?)\b/)&&!has(/struggl|result|score/)){
@@ -2482,7 +2567,7 @@ const wst=document.createElement('style');wst.textContent=`
 `;document.head.appendChild(wst);
 function wallList(){
  const now=Date.now(),dev=!!(sess&&sess.dev&&sess.id=='_dev'),me=tch(),mi=new Set((dev?exams:mine()).map(e=>e.id));
- const sts=students.filter(x=>dev||(x.subjects||[]).includes(me.subject));
+ const sts=students.filter(x=>dev||hasSub(x,me));
  let r=sts.map(x=>{const l=newest(x.id,q=>mi.has(q.exam)),p=presence.find(q=>q.id==x.id);const on=pOn(p);return{x,l,p,k:l?0:on?1:2,c:l&&window.__cheat?window.__cheat(x.id,l.exam):null}}).filter(r=>r.k<2);
  if(wallOnly)r=r.filter(q=>q.c);
  return r.sort((a,b)=>(b.c?1:0)-(a.c?1:0)||a.k-b.k||a.x.name.localeCompare(b.x.name))}
@@ -2563,12 +2648,12 @@ setInterval(()=>{
   const A=window.AblyPubSub,cl=A?A.createClient({key:KEY,clientId:'db-'+me}):new Ably.Realtime({key:KEY,clientId:'db-'+me});ch=cl.channels.get('howam:db');
   const orig=db.collection.bind(db);
   db.collection=c=>{const o=orig(c);return{onSnapshot:o.onSnapshot,doc:id=>{const d=o.doc(id);
-   const w=(op,fn)=>v=>{const skip=apply,r=fn(v);if(!skip&&c!='teachers'&&!(isTe()&&c=='students')){try{ch.publish('w',{f:me,c,id,op,v})}catch(e){}}return r};
+   const w=(op,fn)=>v=>{const skip=apply,r=fn(v);if(!skip&&c!='teachers'&&!(isTe()&&c=='students')&&!(window.__sbOn&&(window.__sbDur||[]).includes(c))){try{ch.publish('w',{f:me,c,id,op,v})}catch(e){}}return r};
    return{set:w('set',d.set),update:w('update',d.update),delete:w('delete',d.delete)}}}};
-  ch.subscribe('w',m=>{const d=m.data;if(!d||d.f==me)return;if(!(isTe()?TOT:TOS).includes(d.c)&&!(d.c=='results'&&d.v&&d.v.ai=='done'&&sess&&d.v.sid==sess.id))return;apply=true;try{db.collection(d.c).doc(d.id)[d.op](d.v)}catch(e){}apply=false});
-  ch.subscribe('req',m=>{if(!isTe()||(m.data||{}).f==me)return;let D={};try{D=JSON.parse(localStorage.getItem('hx_demo')||'{}')}catch(e){}
+  ch.subscribe('w',m=>{const d=m.data;if(!d||d.f==me)return;if(window.__sbOn&&(window.__sbDur||[]).includes(d.c))return;if(!(isTe()?TOT:TOS).includes(d.c)&&!(d.c=='results'&&d.v&&d.v.ai=='done'&&sess&&d.v.sid==sess.id))return;apply=true;try{db.collection(d.c).doc(d.id)[d.op](d.v)}catch(e){}apply=false});
+  ch.subscribe('req',m=>{if(window.__sbOn||!isTe()||(m.data||{}).f==me)return;let D={};try{D=JSON.parse(localStorage.getItem('hx_demo')||'{}')}catch(e){}
    ch.publish('snap',{f:me,exams:D.exams||{},secset:D.secset||{}})});
-  ch.subscribe('snap',m=>{const d=m.data;if(!d||d.f==me||isTe())return;apply=true;
+  ch.subscribe('snap',m=>{const d=m.data;if(window.__sbOn||!d||d.f==me||isTe())return;apply=true;
    ['exams','secset'].forEach(c=>Object.keys(d[c]||{}).forEach(id=>{try{db.collection(c).doc(id).set(d[c][id])}catch(e){}}));apply=false});
   ch.publish('req',{f:me})}
  else if(!isTe()&&(S.v=='join'||S.v=='login'||!exams.length)&&ch)ch.publish('req',{f:me})},4000);
@@ -2579,7 +2664,7 @@ setInterval(()=>{
 (function(){
 const T=[{id:'t_esther',name:'Esther',subject:'English',pin:'4821'},{id:'t_hope',name:'Hope',subject:'CRE',pin:'7359'},{id:'t_physics',name:'Physics Teacher',subject:'Physics',pin:'5126'},{id:'t_chemistry',name:'Chemistry Teacher',subject:'Chemistry',pin:'8043'}];
 let done=false,t0=0;
-setInterval(async()=>{if(done||!db||!ready)return;if(!t0){t0=Date.now();return}if(Date.now()-t0<2500)return;done=true;
+setInterval(async()=>{if(window.__sbOn){done=true;return}if(done||!db||!ready)return;if(!t0){t0=Date.now();return}if(Date.now()-t0<2500)return;done=true;
  for(const t of T){try{
   if(teachers.find(x=>x.id==t.id))continue;
   await db.collection('teachers').doc(t.id).set({name:t.name,subject:t.subject,pin:await hp(t.pin),ts:Date.now()});
@@ -2596,14 +2681,14 @@ build=function(){const d=S.d;
  const mk=d.tab=='m',here=d.here!==false,tb=(t,l)=>`<button type="button" role="tab" aria-selected="${(t=='m')==mk}" class="${(t=='m')==mk?'on':''}" data-sxa="tab" data-t="${t}">${l}</button>`;
  const ans=(q,i,l)=>`<label>${l}</label>${ta(`data-f="mo" data-q="${i}" aria-label="Answer to question ${i+1}"`,q.mo,'Write the full correct answer',3)}`;
  const qtab=()=>`<label class="nxh"><input type="checkbox" data-sxc="here"${here?' checked':''}><span>Write answers here too (they also show in the Marking scheme tab)</span></label>
-${d.qs.map((q,i)=>`<div class="qb"><div class="row"><b class="g">Question ${i+1}</b>${d.qs.length>1?`<button class="sm d" data-a="rq" data-i="${i}">Remove</button>`:''}</div><div style="margin-top:8px">${ta(`data-i="q" data-q="${i}" aria-label="Question ${i+1}"`,q.q,'Type the question, e.g. Explain three ways Christians show respect for human life.')}</div>${window.__mx?__mx.dgm(q,i):''}${here?ans(q,i,'Answer (students see it only after they submit)'):''}</div>`).join('')}
+${d.qs.map((q,i)=>`<div class="qb"><div class="row"><b class="g">Question ${i+1}</b>${d.qs.length>1?`<button class="sm d" data-a="rq" data-i="${i}">Remove</button>`:''}</div><div style="margin-top:8px">${ta(`data-i="q" data-q="${i}" aria-label="Question ${i+1}"`,q.q,'Type the question, e.g. Explain three ways Christians show respect for human life.')}</div><details class="psgb"${q.pg?' open':''}><summary>${q.pg?'Reading passage (added)':'+ Add a reading passage (optional)'}</summary><textarea data-pgi="${i}" placeholder="Paste the passage students must read for this question">${esc(q.pg||'')}</textarea>${i>0?`<button type="button" class="sm" data-pgsame="${i}">Use the same passage as question ${i}</button>`:''}</details>${window.__mx?__mx.dgm(q,i):''}${here?ans(q,i,'Answer (students see it only after they submit)'):''}</div>`).join('')}
 <button data-a="aq" style="width:100%;margin-bottom:12px">+ Add question</button>`;
  const mtab=()=>d.qs.map((q,i)=>`<div class="qb"><div class="row"><b class="g">Question ${i+1}</b></div><div class="nxq${q.q.trim()?'':' mu'}">${q.q.trim()?esc(q.q):'No question typed yet. Add it in the Questions tab.'}</div>
 ${ans(q,i,'Model answer (students see it after they submit)')}
 <label>Marking points · the AI gives the marks when the answer clearly makes the point, in any words. Keywords are hints for the AI and the fallback if it is unavailable</label>
 ${q.k.map((p,j)=>`<div style="display:grid;grid-template-columns:70px 1fr;gap:8px;margin-bottom:10px;padding:10px;border:1px solid var(--line);border-radius:12px"><input type="number" min="1" max="20" value="${esc(p.m)}" data-f="pm" data-q="${i}" data-p="${j}" aria-label="Marks" title="Marks"><input value="${esc(p.w)}" placeholder="Keywords, separated by commas e.g. abortion, murder, kill" data-f="pw" data-q="${i}" data-p="${j}"><span></span><div style="display:flex;gap:8px"><input value="${esc(p.x)}" placeholder="What this point says, e.g. They avoid taking life" data-f="px" data-q="${i}" data-p="${j}">${q.k.length>1?`<button class="sm d" data-sxa="rmp" data-q="${i}" data-p="${j}" style="flex:none">✕</button>`:''}</div></div>`).join('')}
 <button class="sm" data-sxa="addp" data-q="${i}">+ Add marking point</button></div>`).join('');
- return`<h1>New exam</h1><p class="sub">${esc(tch().subject)} exam. Type your questions in the Questions tab. Answers and marks are in the Marking scheme tab. Students explain in their own words and the system marks every point.</p><div class="nxt" role="tablist">${tb('q','Questions')}${tb('m','Marking scheme')}</div><div class="card"><label style="margin-top:0">Exam title</label><input id="bt" value="${esc(d.title)}" placeholder="e.g. Form 3 CRE, End of term" maxlength="80" data-i="title"><label>Time limit in minutes (leave empty for none)</label><input id="bm" type="number" min="1" value="${esc(d.mins)}" data-i="mins" inputmode="numeric"></div>
+ return`<h1>New exam</h1><p class="sub">${esc([tch().subject].concat(tch().more||[]).filter(Boolean).join(' / '))} exam. Type your questions in the Questions tab. Answers and marks are in the Marking scheme tab. Students explain in their own words and the system marks every point.</p><div class="nxt" role="tablist">${tb('q','Questions')}${tb('m','Marking scheme')}</div><div class="card"><label style="margin-top:0">Exam title</label><input id="bt" value="${esc(d.title)}" placeholder="e.g. Form 3 CRE, End of term" maxlength="80" data-i="title"><label>Time limit in minutes (leave empty for none)</label><input id="bm" type="number" min="1" value="${esc(d.mins)}" data-i="mins" inputmode="numeric">${(tch().more||[]).length?`<label>Subject</label><select data-i="subj">${[tch().subject].concat(tch().more).filter(Boolean).map(x=>`<option${(d.subj||tch().subject)==x?' selected':''}>${esc(x)}</option>`).join('')}</select>`:''}</div>
 ${mk?mtab():qtab()}<div class="err" id="er">${esc(d.err||'')}</div><div class="row"><button class="g" data-a="home">Cancel</button><button class="p g" data-a="save">Save exam</button></div>`};
 const css=document.createElement('style');css.textContent=`main .nxt{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;margin-bottom:12px;border-radius:16px;border:1px solid var(--line);background:var(--sf)}
 main .nxt button{height:42px;border:0;border-radius:12px;background:transparent;box-shadow:none;color:var(--mut);font-weight:700}
@@ -2634,7 +2719,7 @@ save=async function(){const d=S.d;d.err='';const er=m=>{const t=/keyword/.test(m
   qs.push({q:q.q.trim(),t:'w',mo:q.mo.trim()||'See the marking points.',k})}
  try{__mx.buildFinish(qs,d)}catch(_x){}
  const id='e'+Date.now().toString(36),m=parseInt(d.mins,10);
- try{await db.collection('exams').doc(id).set({title:d.title.trim(),mins:m>0?m:0,open:true,ts:Date.now(),tid:sess.id,subject:tch().subject,qs});S={v:'home'};draw()}catch(x){er('Could not save. You may not have permission to create exams.')}};
+ try{await db.collection('exams').doc(id).set({title:d.title.trim(),mins:m>0?m:0,open:true,ts:Date.now(),tid:sess.id,subject:d.subj||tch().subject,qs});S={v:'home'};draw()}catch(x){er('Could not save. You may not have permission to create exams.')}};
 })();
 </script>
 <script>/* ===== exam rules as a pop-up ===== */
@@ -2750,11 +2835,12 @@ const gk=()=>{try{return localStorage.getItem(KEY)||DEFAULT_KEY}catch(e){return 
 window.__examKey=gk;
 const sk=v=>{try{v?localStorage.setItem(KEY,v):localStorage.removeItem(KEY)}catch(e){}};
 const API='https://api.groq.com/openai/v1/chat/completions';
-const SCHEMA='{"title":"string, e.g. CRE Paper 1 Form 3, or empty","minutes":0,"page_kind":"questions | scheme | mixed | other","items":[{"kind":"question","no":"3","text":"full question text incl. sub-parts (a),(b),(c)","marks":0,"figures":[[0,0,1000,1000]]},{"kind":"scheme","no":"3","question_text":"","model_answer":"correct answer","points":[{"marks":1,"keywords":["lowercase stems"],"explanation":"short line"}]}]}';
+const SCHEMA='{"title":"string, e.g. CRE Paper 1 Form 3, or empty","minutes":0,"page_kind":"questions | scheme | mixed | other","items":[{"kind":"question","no":"3","text":"full question text incl. sub-parts (a),(b),(c)","marks":0,"figures":[[0,0,1000,1000]]},{"kind":"scheme","no":"3","question_text":"","model_answer":"correct answer","points":[{"marks":1,"keywords":["lowercase stems"],"explanation":"short line"}]},{"kind":"passage","title":"short title or empty","text":"the full reading passage exactly as printed","for":"1-5"}]}';
 const RULES=[
 'You are reading part of an exam pack from a Kenyan secondary school. The pack can hold the QUESTION PAPER, the MARKING SCHEME (also called mark scheme, answers, expected answers or memo), or both, in any order, and sometimes on the same page. Your first job is to tell them apart. Label every item you find:',
 '- "question" = text the student must answer. Cues: numbered questions, instructions such as "Answer ALL questions", marks in brackets like (3 marks), blank answer lines, multiple-choice options.',
 '- "scheme" = the teacher\'s answer for a question. Cues: a heading such as "Marking scheme", "Mark scheme", "Answers" or "Memo"; words like Award, Accept, Allow, Any 3; mark values like 1 mk, 2 marks or ticks beside answer lines; a table with Question / Answer / Marks columns. Everything under a marking-scheme heading is scheme, even if it repeats the question wording (put that wording in question_text).',
+'- "passage" = a reading passage, comprehension passage, oral passage, poem, story, letter, dialogue, table or text that questions refer to (for example "Read the passage below and answer the questions that follow"). Put the FULL text in "text" exactly as printed, every paragraph, in "title" its heading if printed, and in "for" the question numbers it covers such as "1-5" (empty if unclear). Never turn a passage into questions and never drop it.',
 'Rules:',
 '- Same-page layouts: a question can have its answer printed right under it on the same page with no heading. Cues: a label such as Ans, Answer or Marking points; ticks or 1 mk beside lines; answer text in another colour, italics or bold; a short examiner-style answer straight after a question that shows its marks. Split such a page into two items with the same no: one question (only what the student must answer) and one scheme (the answer). Never leave the answer inside the question text.',
 '- Never make up a scheme for a page that has only questions, and never turn scheme text into questions. If a page has only one kind, return only that kind.',
@@ -2777,6 +2863,7 @@ function clean(o){
  const items=[];
  (Array.isArray(o.items)?o.items:[]).forEach(it=>{if(!it)return;const kind=str(it.kind).toLowerCase();
   if(kind=='question'){const t=str(it.text||it.question),fg=Array.isArray(it.figures)?it.figures:[];if(t||fg.length)items.push({kind:'question',no:mainNo(it.no),text:t,marks:num(it.marks,0,100),fg})}
+  else if(kind=='passage'){const t=str(it.text);if(t)items.push({kind:'passage',title:str(it.title),text:t,for:str(it.for)})}
   else if(kind=='scheme'){const p=pts(it.points),m=str(it.model_answer),qt=str(it.question_text);if(p.length||m||qt)items.push({kind:'scheme',no:mainNo(it.no),qt,mo:m,pts:p})}});
  return{title:str(o.title),minutes:num(o.minutes,0,600),items}}
 async function post(content,maxTok){
@@ -2813,21 +2900,24 @@ async function readPart(p,subject){
  return out}
 /* pair what the AI labelled "question" with what it labelled "scheme", by question number */
 function assemble(got){
- let title='',minutes=0;const Q=[],S=[];let lq=null,ls=null;
+ let title='',minutes=0;const Q=[],S=[],P=[];let lq=null,ls=null;
  for(const g of got){if(g.items.some(i=>i.kind=='question')){if(!title)title=g.title;if(!minutes)minutes=g.minutes}
   for(const it of g.items){
+   if(it.kind=='passage'){const d=P.find(x=>x.text.slice(0,80)==it.text.slice(0,80));if(d){if(it.text.length>d.text.length)d.text=it.text}else P.push({title:it.title,text:it.text,range:it.for,at:Q.length});continue}
    if(it.kind=='question'){let q=it.no?Q.find(x=>x.no==it.no):lq;
-    if(q){if(!q.text.includes(it.text))q.text=[q.text,it.text].filter(Boolean).join('\n');q.marks=Math.max(q.marks,it.marks)}else{q={no:it.no,text:it.text,marks:it.marks,im:[]};Q.push(q)}
+    if(q){if(!q.text.includes(it.text))q.text=[q.text,it.text].filter(Boolean).join('\n');q.marks=Math.max(q.marks,it.marks)}else{q={no:it.no,text:it.text,marks:it.marks,im:[],ord:Q.length};Q.push(q)}
     (it.im||[]).forEach(d=>{if(q.im.length<2&&!q.im.includes(d))q.im.push(d)});lq=q}
    else{let s=it.no?S.find(x=>x.no==it.no):ls;
     if(s){s.pts=s.pts.concat(it.pts);s.mo=[s.mo,it.mo].filter(Boolean).join('\n');s.qt=[s.qt,it.qt].filter(Boolean).join('\n')}else{s={no:it.no,qt:it.qt,mo:it.mo,pts:it.pts.slice()};S.push(s)}ls=s}}}
  if(Q.length&&Q.every(q=>q.no))Q.sort((a,b)=>a.no-b.no);
  const used=new Set(),questions=[],bad=[],orphans=[],schemeOnly=[];
+ const pgOf=q=>{let hit=null;P.forEach((p,pi)=>{const r=String(p.range||'').match(/(\d+)\s*(?:-|–|to)\s*(\d+)/)||String(p.range||'').match(/^\s*(\d+)\s*$/);let ok=false;
+  if(r&&q.no){const a=+r[1],b=r[2]!==undefined?+r[2]:a;ok=+q.no>=a&&+q.no<=b}else{const nx=P[pi+1];ok=q.ord>=p.at&&(!nx||q.ord<nx.at)}if(ok)hit=p});return hit};
  const byOrder=Q.length>0&&Q.length==S.length&&Q.every(q=>!q.no)&&S.every(s=>!s.no);
  Q.forEach((q,i)=>{const s=byOrder?S[i]:(q.no?S.find(x=>x.no==q.no):null);if(s)used.add(s);
   const p=s?s.pts:[],tot=p.reduce((a,x)=>a+x.marks,0),no=q.no||String(i+1);
   if(p.length&&q.marks&&tot!=q.marks)bad.push('Q'+no+' (scheme '+tot+', paper '+q.marks+')');
-  questions.push({no,q:q.text,im:q.im,marks:q.marks,model_answer:s?s.mo:'',points:p,src:s?'scheme':'none'})});
+  const ps=pgOf(q);questions.push({no,q:q.text,im:q.im,marks:q.marks,model_answer:s?s.mo:'',points:p,src:s?'scheme':'none',pg:ps?ps.text:'',pt:ps?ps.title:''})});
  S.filter(s=>!used.has(s)).forEach(s=>{
   if(s.qt)questions.push({no:s.no,q:s.qt,marks:0,model_answer:s.mo,points:s.pts,src:'scheme'});
   else if(!Q.length)schemeOnly.push(s);else orphans.push(s.no||'?')});
@@ -2919,7 +3009,7 @@ function fill(ex){
    if(s.pts.length)q.k=s.pts.map(toPt);if(s.mo)q.mo=s.mo;touched.push(q);n++});
   t.push('Applied the marking scheme to '+n+' of the '+real.length+' question'+(real.length==1?'':'s')+' already in this exam.');
   if(n<ex.schemeOnly.length)t.push((ex.schemeOnly.length-n)+' scheme entr'+(ex.schemeOnly.length-n==1?'y':'ies')+' did not match any of your questions.')}
- const qs=ex.questions.map(q=>Object.assign({q:q.q,mo:q.model_answer||'',k:q.points.length?q.points.map(toPt):[{m:String(q.marks||1),w:'',x:''}]},q.im&&q.im.length?{im:q.im.slice()}:{}));
+ const qs=ex.questions.map(q=>Object.assign({q:q.q,mo:q.model_answer||'',k:q.points.length?q.points.map(toPt):[{m:String(q.marks||1),w:'',x:''}]},q.im&&q.im.length?{im:q.im.slice()}:{},q.pg?{pg:q.pg,pt:q.pt||''}:{}));
  if(qs.length){const empty=d.qs.every(blank);d.qs=empty?qs:d.qs.filter(q=>!blank(q)).concat(qs);touched.push(...qs);
   t.push('Filled from your upload: '+qs.length+' question'+(qs.length==1?'':'s')+'.');
   const m=ex.questions.filter(q=>q.src=='scheme'||q.src=='scheme+ai').length;
@@ -3235,7 +3325,7 @@ async function saveMarks(e,rec,aim,force){
  const now=results.find(r=>r.exam==rec.exam&&r.sid==rec.sid);
  if(now&&(now.ts!==rec.ts||(now.ai=='done'&&!force)))return;
  const {id,...base}=Object.assign({},rec,now||{}),tm=force?{}:(base.tm||{}),tp=force?{}:(base.tp||{}),mm=merge(e,rec.ans,aim,tm,tp);
- await db.collection('results').doc(resId(rec)).set(Object.assign(base,{score:sum(mm),mm:mm.map(y=>y.g),aim,tm,tp,ai:'done'}))}
+ await db.collection('results').doc(resId(rec)).set(Object.assign(base,{score:Math.max(0,sum(mm)-(+base.pen||0)),mm:mm.map(y=>y.g),aim,tm,tp,ai:'done'}))}
 /* ---- right after the student submits ---- */
 const working=new Set();
 async function student(st,rec,preview){
@@ -3243,7 +3333,7 @@ async function student(st,rec,preview){
  const show=()=>{if(S===st&&st.v=='done'){const y=scrollY;draw();scrollTo(0,y)}};
  try{const aim=await check(e,rec.ans),mm=merge(e,rec.ans,aim);
   if(!preview&&st.saved)await saveMarks(e,rec,aim);
-  st.mm=mm;st.score=sum(mm);st.ai='done';show();
+  st.mm=mm;st.score=Math.max(0,sum(mm)-(+st.pen||0));st.ai='done';show();
   if(S===st&&st.v=='done'){const t='I have finished checking your answers. Your score is '+st.score+' out of '+st.total+'.';window.__howie.msg(t,'bot');window.__howie.cap(hname(),t)}
  }catch(x){console.warn('AI marking',x);st.ai='pending';show()}
  finally{working.delete(k)}}
@@ -3402,7 +3492,7 @@ setInterval(()=>{
 const running=new Set(),forced=new Set(),info={};let box=null,last='';
 const panel=()=>{if(!box){box=document.createElement('div');box.id='bmk';document.body.appendChild(box)}return box};
 async function save(e,r,aim){const mm=__aim.merge(e,r.ans,aim,r.tm,r.tp),{id,...base}=Object.assign({},r);
- await db.collection('results').doc(r.exam+'_'+r.sid).set(Object.assign(base,{score:mm.reduce((s,y)=>s+y.g,0),mm:mm.map(y=>y.g),aim,ai:'done',hold:true}))}
+ await db.collection('results').doc(r.exam+'_'+r.sid).set(Object.assign(base,{score:Math.max(0,mm.reduce((s,y)=>s+y.g,0)-(+base.pen||0)),mm:mm.map(y=>y.g),aim,ai:'done',hold:true}))}
 async function run(e){
  const held=results.filter(r=>r.exam==e.id&&r.hold),p=info[e.id]=Object.assign(info[e.id]||{},{n:0,t:held.length,fail:0,done:0,retryAt:0,rounds:((info[e.id]||{}).rounds||0)+1});
  try{
@@ -3556,7 +3646,7 @@ function parts(){
  const lv=Object.values(byS),on=presence.filter(p=>pOn(p)),inEx=new Set(lv.map(l=>l.sid));
  const flagged=lv.map(l=>({l,c:window.__cheat?window.__cheat(l.sid,l.exam):null})).filter(x=>x.c);
  const kp=`<div class="dvg"><div><small>Teachers</small><b>${teachers.length}</b></div><div><small>Students</small><b>${students.length}</b></div><div><small>Online now</small><b>${on.length}</b></div><div><small>In an exam</small><b>${lv.length}</b></div><div><small>Flagged or blocked</small><b style="color:${flagged.length?'#e5484d':'inherit'}">${flagged.length}</b></div></div>`;
- const T=teachers.slice().sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(t=>{const ex=exams.filter(e=>e.tid==t.id),ids=new Set(ex.map(e=>e.id)),n=lv.filter(l=>ids.has(l.exam)).length,ms=students.filter(x=>(x.subjects||[]).includes(t.subject)),op=false;
+ const T=teachers.slice().sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(t=>{const ex=exams.filter(e=>e.tid==t.id),ids=new Set(ex.map(e=>e.id)),n=lv.filter(l=>ids.has(l.exam)).length,ms=students.filter(x=>hasSub(x,t)),op=false;
   const sub=op?`<div style="flex-basis:100%;margin:2px 0 6px;padding:4px 12px;border-radius:14px;background:color-mix(in srgb,var(--ink,#15291a) 5%,transparent)">${ms.map(x=>`<div class="dvr"><div class="g"><b>${esc(x.name||'Student')}</b><div class="mu">${esc((x.subjects||[]).join(', '))} · ${inEx.has(x.id)?'In an exam':pOn(presence.find(q=>q.id==x.id))?'Online':'Offline'}</div></div><button class="sm p" data-dev="asstu" data-id="${esc(x.id)}">See what they see</button></div>`).join('')||'<p class="mu" style="margin:8px 0">No students take this subject yet.</p>'}</div>`:'';
   return`<div class="dvr" style="flex-wrap:wrap"><div class="g"><b>${esc(t.name)}</b><div class="mu">${esc(t.subject||'')} · ${ex.length} exam${ex.length==1?'':'s'} · ${ms.length} student${ms.length==1?'':'s'} · ${n} in an exam now</div></div><button class="sm g" data-dev="tview" data-id="${esc(t.id)}">Teacher + students (${ms.length})</button><button class="sm p" data-dev="as" data-id="${esc(t.id)}">See what they see</button>${sub}</div>`}).join('')||'<p class="mu" style="margin:0">No teachers have registered yet.</p>';
  const row=(x,l)=>{const ex=exams.find(e=>e.id==l.exam),te=teachers.find(t=>t.id==(ex&&ex.tid)),c=window.__cheat?window.__cheat(l.sid,l.exam):null;
@@ -3575,7 +3665,7 @@ function tbody(t){
  Object.values(byS).forEach(l=>{if(ids.has(l.exam))inS.set(l.sid,l)});
  const rsBy={};rs.forEach(r=>{(rsBy[r.sid]=rsBy[r.sid]||[]).push(r)});
  const pct=a=>a.length?Math.round(a.reduce((q,r)=>q+(r.total?r.score/r.total*100:0),0)/a.length):null;
- const ms=students.filter(x=>(x.subjects||[]).includes(t.subject)||rsBy[x.id]||inS.has(x.id)).sort((a,b)=>(a.name||'').localeCompare(b.name||''));
+ const ms=students.filter(x=>hasSub(x,t)||rsBy[x.id]||inS.has(x.id)).sort((a,b)=>(a.name||'').localeCompare(b.name||''));
  const onl=x=>pOn(presence.find(q=>q.id==x.id)),nOn=ms.filter(x=>onl(x)||inS.has(x.id)).length;
  const kp=`<div class="dvg"><div><small>Exams</small><b>${ex.length}</b></div><div><small>Students</small><b>${ms.length}</b></div><div><small>Online now</small><b>${nOn}</b></div><div><small>In an exam</small><b>${inS.size}</b></div><div><small>Results in</small><b>${rs.length}</b></div></div>`;
  const E=ex.map(e=>{const r=rs.filter(q=>q.exam==e.id),a=pct(r);return`<div class="dvr"><div class="g"><b>${esc(e.title||'Exam')}</b><div class="mu">${r.length} submitted${a!=null?' · average '+a+'%':''}</div></div></div>`}).join('')||'<p class="mu" style="margin:0">This teacher has no exams yet.</p>';
@@ -4515,7 +4605,7 @@ ${q.k.map((p,j)=>`<div class="opt rm-pt ${pts[j]?'ok':'no'}" role="button" tabin
    const a=(x.ans||[])[i];let inner;
    if(q.k){inner=editing?wedit(q,mm[i],a==null?'':String(a),i):wrev(q,mm[i],a==null?'':String(a))}
    else{const shown=(typeof a=='number'&&Array.isArray(q.o))?q.o[a]:a;inner=`<div class="mu" style="margin:0 0 6px">Student's answer</div><div class="opt" style="white-space:pre-wrap;height:auto">${esc(shown==null||shown===''||shown<0?'No answer':String(shown))}</div><p style="margin:10px 0 0"><b>${(x.mm||[])[i]==null?'?':x.mm[i]} mark${(x.mm||[])[i]==1?'':'s'}</b></p>`}
-   return`<div class="card" style="margin:0 0 14px;padding:18px"><div class="kick" style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;font-weight:700;color:var(--acc)">Question ${i+1}</div><div style="font-weight:700;margin:4px 0 12px;white-space:pre-wrap">${esc(q.q)}</div>${window.__mx?__mx.qimgs(q):''}${inner}${window.__mx?__mx.workView(x.att&&x.att[i],false,true):''}</div>`}).join('');
+   return`<div class="card" style="margin:0 0 14px;padding:18px"><div class="kick" style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;font-weight:700;color:var(--acc)">Question ${i+1}</div>${psg(q,i,e)}<div style="font-weight:700;margin:4px 0 12px;white-space:pre-wrap">${esc(q.q)}</div>${window.__mx?__mx.qimgs(q):''}${inner}${window.__mx?__mx.workView(x.att&&x.att[i],false,true):''}</div>`}).join('');
   const idx=list.findIndex(r=>resK(r)==resK(x));
   return`<div style="display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px"><div style="flex:1;min-width:200px"><div class="mu" style="font-size:12px">${esc(e.title)}</div><h2 style="margin:2px 0 4px;font-size:24px">${esc(x.name)}</h2><div><b id="mk-sc" style="font-size:20px">${editing?fmt(total()):x.score}/${x.total}</b> <span class="mu">· <span id="mk-pc">${editing?(x.total?Math.round(total()/x.total*100):0):pct}</span>%${x.hold?' · provisional':''} · submitted ${new Date(x.ts).toLocaleString([],{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</span></div></div>
    <div style="display:flex;gap:8px;align-items:center"><button type="button" class="sm" data-mkpn="-1" ${idx<=0?'disabled':''}>← Previous</button><span class="mu" style="font-size:12px">${idx+1} / ${list.length}</span><button type="button" class="sm" data-mkpn="1" ${idx>=list.length-1?'disabled':''}>Next →</button><button type="button" class="sm" data-mkpx aria-label="Close">✕</button></div></div>
@@ -4546,7 +4636,7 @@ ${q.k.map((p,j)=>`<div class="opt rm-pt ${pts[j]?'ok':'no'}" role="button" tabin
   const c=cx();if(!c||!ed||!c.e)return;const x=c.x,e=c.e,tm={},tp={};
   ed.vals.forEach((v,i)=>{const pc=!!ed.pts[i]&&ed.pts[i].some((t,j)=>t!==ed.pts0[i][j]);
    if(v!==ed.base[i]||pc)tm[i]=v;if(pc)tp[i]=ed.pts[i].map((t,j)=>t?j:-1).filter(j=>j>=0)});
-  const mm=window.__aim.merge(e,x.ans,x.aim||null,tm,tp),score=mm.reduce((s,y)=>s+y.g,0),btn=document.querySelector('#mkpaper [data-rms]');
+  const mm=window.__aim.merge(e,x.ans,x.aim||null,tm,tp),score=Math.max(0,mm.reduce((s,y)=>s+y.g,0)-(+x.pen||0)),btn=document.querySelector('#mkpaper [data-rms]');
   if(btn){btn.disabled=true;btn.textContent='Saving\u2026'}
   try{await db.collection('results').doc(resK(x)).update({tm,tp,score,mm:mm.map(y=>y.g)});
    x.tm=tm;x.tp=tp;x.score=score;x.mm=mm.map(y=>y.g);ed=null;paint(true)}
@@ -5090,7 +5180,7 @@ document.addEventListener('input',ev=>{const t=ev.target;if(!t||t.id!='rvq')retu
  const E=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  function scope(){
   const me=tch(),mine=new Set(exams.filter(e=>e.tid==sess.id).map(e=>e.id));
-  const sts=students.filter(x=>(x.subjects||[]).includes(me.subject));
+  const sts=students.filter(x=>hasSub(x,me));
   const gone=new Set(),keep=[];
   sts.forEach(x=>{const rest=(x.subjects||[]).filter(v=>v!=me.subject);if(rest.length)keep.push([x,rest]);else gone.add(x.id)});
   const all=new Set(sts.map(x=>x.id));
@@ -5501,7 +5591,7 @@ async function cropFig(b64,box,pdfBoxes){
 const qimgs=(q,raw)=>(q&&q.im&&q.im.length)?`<div class="qim">${q.im.map((d,k)=>`<figure><img src="${src(d,raw)}" alt="Diagram ${k+1} for this question" loading="lazy"><figcaption>Figure ${k+1}${raw?'':' · tap to enlarge'}</figcaption></figure>`).join('')}</div>`:'';
 const wkBuild=s=>s.wk!==undefined?!!s.wk:(SCI.test((()=>{try{return tch().subject||''}catch(e){return''}})())&&s.t!='mc');
 const dgm=(q,i)=>{const im=q.im||[];return`<div class="dgm"><div class="dgm-h"><b>Diagram</b><span class="mu">Attach a picture for this question, such as a cell, a circuit, a graph or a map. Students see it above the question.</span></div>${im.length?`<div class="dgm-t">${im.map((d,k)=>`<span class="dgm-i"><img src="${src(d)}" alt="Diagram ${k+1}"><button type="button" class="sm d" data-dgx="${i}:${k}" aria-label="Remove diagram ${k+1}">Remove</button></span>`).join('')}</div>`:''}<div class="row">${im.length<MAXQ?`<button type="button" class="sm" data-dgb="${i}">+ Attach diagram</button><input type="file" accept="image/*" hidden data-dgf="${i}">`:'<span class="mu">Up to 2 diagrams per question.</span>'}</div><div class="err" data-dge="${i}"></div><label class="dgm-w"><input type="checkbox" data-wkc="${i}"${wkBuild(q)?' checked':''}><span>Let students draw a graph or attach a photo of their working</span></label></div>`};
-const buildFinish=(qs,d)=>{qs.forEach((z,i)=>{const s=d.qs[i];if(!s)return;if(s.im&&s.im.length)z.im=s.im.slice(0,MAXQ);z.wk=!!wkBuild(s)})};
+const buildFinish=(qs,d)=>{qs.forEach((z,i)=>{const s=d.qs[i];if(!s)return;if(s.pg&&String(s.pg).trim()){z.pg=String(s.pg).trim();z.pt=String(s.pt||'').trim()}if(s.im&&s.im.length)z.im=s.im.slice(0,MAXQ);z.wk=!!wkBuild(s)})};
 
 /* ---------- student working: drawings and photos ---------- */
 const wkShow=q=>q.wk===true||(q.wk===undefined&&!q.o&&SCI.test((S.e&&S.e.subject)||''));
@@ -5638,8 +5728,8 @@ function subjCard(me,myR){
   const mine=(myR||[]).filter(r=>!r.hold&&ids.has(r.exam)),cls=results.filter(r=>!r.hold&&ids.has(r.exam));
   const avg=mine.length?mine.reduce((t,r)=>t+pctOf(r),0)/mine.length:null,cav=cls.length?cls.reduce((t,r)=>t+pctOf(r),0)/cls.length:null,best=mine.length?Math.max(...mine.map(pctOf)):null;
   const diff=avg!=null&&cav!=null?Math.round(avg-cav):null;
-  return`<div class="sbj-r"><div class="sbj-n"><b>${E(sb)}</b><span class="mu">${mine.length?mine.length+' marked exam'+(mine.length==1?'':'s')+' · best '+Math.round(best)+'%':'No marked results yet'}</span></div><div class="sbj-b">${avg!=null?meter(avg,cav):meter(0)}</div><div class="sbj-v">${avg!=null?`<b class="t-${tone(avg)}">${Math.round(avg)}%</b>${diff!=null?`<span class="mu">${diff>=0?'+':''}${diff} vs class</span>`:''}`:'<span class="mu">–</span>'}</div></div>`}).join('');
- return`<div class="card sbj"><h2>Results by subject</h2><div class="mu" style="margin:-6px 0 10px">Your average in each subject. The small tick on each bar is the class average.</div>${rows}</div>`}
+  return`<div class="sbj-r"><div class="sbj-n"><b>${E(sb)}</b><span class="mu">${mine.length?mine.length+' marked exam'+(mine.length==1?'':'s')+' · best '+(mine.slice().sort((a,c)=>pctOf(c)-pctOf(a))[0].score)+'/'+(mine.slice().sort((a,c)=>pctOf(c)-pctOf(a))[0].total):'No marked results yet'}</span></div><div class="sbj-b">${avg!=null?meter(avg,cav):meter(0)}</div><div class="sbj-v">${avg!=null?`<b class="t-${tone(avg)}">${mine.reduce((t,r)=>t+r.score,0)}/${mine.reduce((t,r)=>t+r.total,0)}</b>`:'<span class="mu">–</span>'}</div></div>`}).join('');
+ return`<div class="card sbj"><h2>Results by subject</h2><div class="mu" style="margin:-6px 0 10px">Your total marks in each subject. The small tick on each bar is the class average.</div>${rows}</div>`}
 window.__mx={qimgs,dgm,buildFinish,workUI,workView,attPack,mh,subjCard,src,cropFig};
 
 /* ---------- styles ---------- */
@@ -6066,8 +6156,8 @@ doLogin=async function(){
  if(S.role!='a')return _dl();
  var er=function(m){var x=$('#er');if(x)x.textContent=m},pin=val('f_pin').trim();
  if(pin.length<4)return er('Your PIN must be at least 4 characters.');
- try{if(!admRec){var h=await hp(pin);await db.collection('admin').doc('main').set({pin:h,ts:Date.now()});admRec={pin:h}}
-  else if(!(await chk(admRec.pin,pin)))return er('That admin PIN is not correct.')}catch(x){return er('Could not sign in. Please try again.')}
+ try{if(!admRec){var h=await hp(pin);await db.collection('admin').doc('main').set({pin:h,ts:Date.now()});admRec={pin:h};if(window.__sbOn)await window.__sbAuth.check('admin','main',pin)}
+  else if(!(await pinOk('admin',{id:'main',pin:admRec.pin},pin)))return er(window.__sbLocked?'Too many wrong tries. Please wait 10 minutes, then try again.':'That admin PIN is not correct.')}catch(x){return er('Could not sign in. Please try again.')}
  sess={role:'a',id:'_admin'};ls.set('hx_sess',sess);isT=false;asStu=false;S={v:'admin'};AV={v:'home',arm:null,msg:''};draw()};
 /* ---- teacher: register students ---- */
 var _ts=tStuds;
@@ -6096,13 +6186,13 @@ function tName(s){var t=teachers.find(function(x){return x.id==s.tid})||teachers
 function aHome(st){
  var tot=avgOf(results);
  return '<h1>Overview</h1><p class="sub">Everything happening across the school.</p><div class="kp"><div><small>Teachers</small><b>'+teachers.length+'</b></div><div><small>Students</small><b>'+students.length+'</b></div><div><small>Exams</small><b>'+exams.length+'</b></div><div><small>School average</small><b>'+pc(tot)+'</b></div></div>'
- +'<h2 style="font-size:18px;margin:6px 0 10px">Teacher performance</h2><div class="card">'+(teachers.map(function(t){var rs=st.byT[t.id]||[],n=students.filter(function(s){return (s.subjects||[]).indexOf(t.subject)>=0}).length,v=avgOf(rs);
+ +'<h2 style="font-size:18px;margin:6px 0 10px">Teacher performance</h2><div class="card">'+(teachers.map(function(t){var rs=st.byT[t.id]||[],n=students.filter(function(s){return hasSub(s,t)}).length,v=avgOf(rs);
   return '<div class="xp-row"><div class="g"><b>'+esc(t.name)+'</b><span class="mu">'+esc(t.subject)+' · '+n+' students · '+exams.filter(function(e){return e.tid==t.id}).length+' exams</span></div>'+pill(v)+'</div>'}).join('')||'<p class="mu" style="margin:0">No teachers yet. Add one in the Teachers tab.</p>')+'</div>'}
 function aTeachers(st){
  var opts=function(sel){var l=allSubs();if(sel&&l.indexOf(sel)<0)l.push(sel);return l.map(function(x){return '<option'+(x==sel?' selected':'')+'>'+esc(x)+'</option>'}).join('')};
  var msg=AV.msg?'<div class="'+(AV.ok?'xp-ok':'xp-bad')+'">'+AV.msg+'</div>':'';
  return '<h1>Teachers</h1><p class="sub">Add teachers and choose the subject each one teaches.</p><div class="card"><h2 style="font-size:18px;margin:0 0 6px">Add a teacher</h2><div class="xp-grid"><div><label for="xt-n">Full name</label><input id="xt-n" maxlength="40" autocomplete="off" placeholder="e.g. Jane Wanjiru"></div><div><label for="xt-s">Subject</label><select id="xt-s">'+opts('')+'<option value="__o">Other (type it in)</option></select></div><div><label for="xt-p">Sign-in PIN</label><input id="xt-p" maxlength="20" autocomplete="off" placeholder="At least 4 characters"></div></div><div id="xt-ow" hidden><label for="xt-o">Subject name</label><input id="xt-o" maxlength="40" placeholder="e.g. History"></div><div style="margin-top:14px"><button class="p" data-ad="addT">Add teacher</button></div>'+msg+'</div>'
- +'<div class="card">'+(teachers.map(function(t){var n=students.filter(function(s){return (s.subjects||[]).indexOf(t.subject)>=0}).length;
+ +'<div class="card">'+(teachers.map(function(t){var n=students.filter(function(s){return hasSub(s,t)}).length;
   return '<div class="xp-row"><div class="g"><b>'+esc(t.name)+'</b><span class="mu">'+n+' students · average '+pc(avgOf(st.byT[t.id]||[]))+'</span></div><select data-ad-sub="'+esc(t.id)+'" aria-label="Subject for '+esc(t.name)+'">'+opts(t.subject)+'</select><button class="d sm'+(AV.arm==t.id?' arm':'')+'" data-ad="delT" data-id="'+esc(t.id)+'">'+(AV.arm==t.id?'Tap again to remove':'Remove')+'</button></div>'}).join('')||'<p class="mu" style="margin:0">No teachers yet.</p>')+'</div>'}
 function aStudents(st){
  var rows=students.slice().sort(function(a,b){return String(a.name).localeCompare(b.name)});
@@ -6119,7 +6209,7 @@ var av=function(n){return '<span class="xp-av" style="background:'+colr(String(n
 var tone=function(v){return v==null?'':v>=70?'good':v>=50?'ok':'low'};
 var chip=function(v){return '<span class="xp-chip '+tone(v)+'">'+pc(v)+'</span>'};
 var meter=function(v){return '<div class="xp-meter"><i class="'+tone(v)+'" style="width:'+(v||0)+'%"></i></div>'};
-var nStu=function(t){return students.filter(function(s){return (s.subjects||[]).indexOf(t.subject)>=0}).length};
+var nStu=function(t){return students.filter(function(s){return hasSub(s,t)}).length};
 function stuList(st){return students.map(function(s){return{s:s,v:avgOf(st.byS[s.id]||[])}}).filter(function(x){return x.v!=null})}
 function mini(arr,empty){return arr.length?arr.map(function(x){return '<div class="xp-li">'+av(x.s.name)+'<div class="g"><b>'+esc(x.s.name)+'</b><span class="mu">'+esc(x.s.adm)+'</span></div>'+chip(x.v)+'</div>'}).join(''):'<p class="mu" style="margin:0">'+empty+'</p>'}
 function aHome2(st){
@@ -6172,16 +6262,39 @@ function aStudents2(st){
    +'<div class="ov-who sv-sub"><b>'+esc(subj)+'</b><span>Teacher: '+esc(tName(s))+'</span></div>'
    +'<span class="ov-n sv-ex">'+rs.length+'</span><div class="ov-m">'+meter(x.v)+'</div>'
    +(x.v==null?'<span class="xp-chip ov-nc">No data</span>':chip(x.v))+chev+'</div>'
-   +(o?'<div class="sv-det"><div class="sv-act"><button type="button" data-ad="vs" data-id="'+esc(s.id)+'">View student portal</button></div>'+(rs.length?rs.map(function(r){var e=st.ex[r.exam],pv=r.total?r.score/r.total*100:null;return '<div class="sv-dr"><span>'+esc(e?e.title:(r.title||'Exam'))+'</span><b>'+r.score+'/'+r.total+'</b>'+chip(pv)+'</div>'}).join(''):'<p class="ov-empty">No exams taken yet.</p>')+'</div>':'')+'</div>'}).join('');
+   +(o?'<div class="sv-det"><div class="sv-act"><button type="button" data-ad="vs" data-id="'+esc(s.id)+'">View student portal</button><button type="button" data-ad="rstS" data-id="'+esc(s.id)+'">Reset PIN</button></div>'+(rs.length?rs.map(function(r){var e=st.ex[r.exam],pv=r.total?r.score/r.total*100:null;return '<div class="sv-dr"><span>'+esc(e?e.title:(r.title||'Exam'))+'</span><b>'+r.score+'/'+r.total+'</b>'+chip(pv)+'</div>'}).join(''):'<p class="ov-empty">No exams taken yet.</p>')+'</div>':'')+'</div>'}).join('');
  return '<div class="ov sv"><div class="ov-head"><div><h1>Students</h1><p class="sub">Every student and how they are performing. Tap a student to see their results.</p></div></div>'
   +'<div class="sv-tool"><label class="sv-s">'+srch+'<input id="xs-q" type="search" value="'+esc(AV.q||'')+'" placeholder="Search by name or admission number" autocomplete="off"></label>'
   +'<div class="sv-fs" role="group" aria-label="Filter students">'+tabs.map(function(t){return '<button type="button" class="sv-f'+(f==t[0]?' on':'')+'" data-ad="sf" data-f="'+t[0]+'" aria-pressed="'+(f==t[0])+'">'+t[1]+'<i>'+cnt[t[0]]+'</i></button>'}).join('')+'</div></div>'
   +(rows.length?'<section class="ov-card sv-card"><div class="sv-th"><span></span><span>Student</span><span class="sv-sub">Subject and teacher</span><span class="ov-n">Exams</span><span>Average</span><span></span><span></span></div>'+(shown.length?list:'<p class="ov-empty">No students in this group.</p>')+'</section>'
    :'<section class="ov-card"><p class="ov-empty">No students yet. Teachers register them from their Students page.</p></section>')+'</div>'}
+/* ===== admin Results tab: every exam of every teacher, with PDF download ===== */
+function aResults2(){
+ var tnm=function(id){var t=teachers.find(function(x){return x.id==id});return t?t.name:'Unknown teacher'};
+ var ex=exams.slice().sort(function(a,b){return (b.ts||0)-(a.ts||0)});
+ var any=0;
+ var rows=ex.map(function(e){
+  var all0=results.filter(function(r){return r.exam==e.id}),all=all0.filter(function(r){return !S.rcls||clsOf(r)==S.rcls}),rs=all.filter(function(r){return !r.hold}),held=all.length-rs.length,v=avgOf(rs);
+  if(all.length)any++;
+  return '<div class="xp-card" style="margin:0 0 10px;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div class="g" style="flex:1;min-width:220px"><b>'+esc(e.title)+'</b><div class="mu">'+esc((e.subject||'')+' · '+(e.demo===true?'Demo (all teachers)':tnm(e.tid)))+'</div></div>'
+   +'<div class="mu" style="min-width:150px">'+rs.length+' marked'+(held?' · '+held+' waiting for marking':'')+'<br>Average: <b>'+pc(v)+'</b></div>'
+   +'<button type="button" class="p sm" data-adrp="'+esc(e.id)+'"'+(all.length?'':' disabled')+'>Download PDF</button></div>'}).join('');
+ return '<h1>Results</h1><p class="sub">Every exam from every teacher. Download a class results PDF for any exam, or all of them together.</p>'
+  +clsChips([...new Set(results.map(clsOf))].filter(function(c){return c&&c!='—'}).sort(),results)+'<div style="margin:0 0 14px"><button type="button" class="p" data-adrp="__all"'+(any?'':' disabled')+'>Download all results (PDF)</button></div>'
+  +(rows||'<div class="xp-card xp-empty"><b>No exams yet</b><span class="mu">Results will appear here once students submit.</span></div>')}
+document.addEventListener('click',async function(ev){
+ var b=ev.target.closest&&ev.target.closest('[data-adrp]');if(!b||b.disabled)return;
+ ev.preventDefault();ev.stopPropagation();var k=b.dataset.adrp,old=b.textContent;b.disabled=true;b.textContent='Preparing PDF...';
+ try{var P=window.__adnpdf;if(!P||!P.buildClass)throw new Error('pdf');
+  var exs=k=='__all'?exams.filter(function(e){return results.some(function(r){return r.exam==e.id})}):[exams.find(function(e){return e.id==k})];
+  var pk=await P.buildClass(exs,k=='__all'?'All results':'Results - '+(exs[0]?exs[0].title:'exam'));
+  var u=URL.createObjectURL(pk.blob),a=document.createElement('a');a.href=u;a.download=pk.name||'results.pdf';document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},4000)
+ }catch(err){alert('Could not make the PDF. Check your internet and try again.')}
+ b.disabled=false;b.textContent=old},true);
 function adminDraw(){
  var st=stats(),nb=function(v,l,i){return '<button class="nav '+(AV.v==v?'on':'')+'" data-ad="nav" data-v="'+v+'">'+ic(i)+l+'</button>'};
- var body='<div class="xp-wrap">'+(AV.v=='teachers'?aTeachers2(st):AV.v=='students'?aStudents2(st):aHome2(st))+'</div>';
- $('#app').innerHTML='<div class="shell"><aside><button type="button" class="mx" data-a="menu" aria-label="Close menu"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><div class="brand"><img src="'+LOGO+'" alt="ADN Online Tuition by Quo Vadis Youth Hub"><small>Admin portal</small></div>'+nb('home','Overview','res')+nb('teachers','Teachers','users')+nb('students','Students','stu')+'<button class="nav" data-a="out">'+ic('out')+'Sign out</button><div class="who"><div class="fc"><span>Teachers</span><b>'+teachers.length+'</b></div><div class="r2">Administrator</div></div></aside><div id="mbk" data-a="menu"></div><div id="mtop"><button data-a="menu" aria-label="Menu">'+ic('menu')+'</button><img class="mlogo" src="'+LOGO+'" alt="ADN Online Tuition by Quo Vadis Youth Hub"></div><main><div class="tt">'+seg()+'</div>'+body+'</main></div>'}
+ var body='<div class="xp-wrap">'+(AV.v=='teachers'?aTeachers2(st):AV.v=='students'?aStudents2(st):AV.v=='results'?aResults2():aHome2(st))+'</div>';
+ $('#app').innerHTML='<div class="shell"><aside><button type="button" class="mx" data-a="menu" aria-label="Close menu"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><div class="brand"><img src="'+LOGO+'" alt="ADN Online Tuition by Quo Vadis Youth Hub"><small>Admin portal</small></div>'+nb('home','Overview','res')+nb('teachers','Teachers','users')+nb('students','Students','stu')+nb('results','Results','res')+'<button class="nav" data-adwatch="1">'+ic('eye')+'Watch all</button>'+'<button class="nav" data-a="out">'+ic('out')+'Sign out</button><div class="who"><div class="fc"><span>Teachers</span><b>'+teachers.length+'</b></div><div class="r2">Administrator</div></div></aside><div id="mbk" data-a="menu"></div><div id="mtop"><button data-a="menu" aria-label="Menu">'+ic('menu')+'</button><img class="mlogo" src="'+LOGO+'" alt="ADN Online Tuition by Quo Vadis Youth Hub"></div><main><div class="tt">'+seg()+'</div>'+body+'</main></div>'}
 var _dr=draw;
 draw=function(){if(sess&&sess.role=='a'&&ready)return adminDraw();return _dr.apply(this,arguments)};
 /* ===== teacher link, name checking, portal previews ===== */
@@ -6254,7 +6367,7 @@ function aTeachers2(st){
  +'<div class="xp-card xp-link"><div><h2>Teacher sign-in link</h2><p class="mu" style="margin:4px 0 0">Send this one link to every teacher. They type their name, and it must match the list below exactly. No PIN is needed. Once a teacher has signed in on a device, nobody else can use that name.</p></div><div class="xp-lk"><input readonly id="xt-link" value="'+esc(tLink())+'" aria-label="Teacher sign-in link"><button class="p" data-ad="cpl">Copy link</button></div></div>'
  +'<div class="xp-bar"><h2>All teachers <span class="xp-n">'+teachers.length+'</span></h2><input id="xt-q" type="search" placeholder="Search teachers" autocomplete="off"></div>'
  +(teachers.length?'<div class="xp-tg">'+teachers.map(function(t){var v=avgOf(st.byT[t.id]||[]),arm=AV.arm==t.id,rarm=AV.arm=='r:'+t.id;
-  return '<div class="xp-tc" data-q="'+esc((t.name+' '+(t.subject||'')).toLowerCase())+'"><div class="xp-top">'+av(t.name)+'<div class="g"><b>'+esc(t.name)+'</b><span class="xp-sub">'+esc(t.subject||'Subject not chosen yet')+'</span></div><span class="xp-chip '+(t.pending?'ok':'good')+'">'+(t.pending?'Not signed in yet':'Signed in')+'</span></div>'
+  return '<div class="xp-tc" data-q="'+esc((t.name+' '+(t.subject||'')).toLowerCase())+'"><div class="xp-top">'+av(t.name)+'<div class="g"><b>'+esc(t.name)+'</b><span class="xp-sub">'+esc((t.subject?[t.subject].concat(t.more||[]).join(' + '):'')||'Subject not chosen yet')+'</span></div><span class="xp-chip '+(t.pending?'ok':'good')+'">'+(t.pending?'Not signed in yet':'Signed in')+'</span></div>'
   +'<div class="xp-st"><div><b>'+nStu(t)+'</b><span>Students</span></div><div><b>'+exams.filter(function(e){return e.tid==t.id}).length+'</b><span>Exams</span></div><div><b>'+pc(v)+'</b><span>Average</span></div></div>'+meter(v)
   +'<div class="xp-act"><div class="g"><label>Teaches</label><select data-ad-sub="'+esc(t.id)+'" aria-label="Subject for '+esc(t.name)+'"><option value=""'+(t.subject?'':' selected')+'>Not chosen</option>'+opts(t.subject)+'</select></div></div>'
   +'<div class="xp-act2"><button class="p sm" data-ad="vt" data-id="'+esc(t.id)+'"'+(t.pending?' disabled title="Available once the teacher has signed in"':'')+'>View portal</button><button class="d sm'+(rarm?' arm':'')+'" data-ad="rst" data-id="'+esc(t.id)+'">'+(rarm?'Tap again to reset':'Reset sign-in')+'</button><button class="d sm'+(arm?' arm':'')+'" data-ad="delT" data-id="'+esc(t.id)+'">'+(arm?'Tap again to remove':'Remove')+'</button></div></div>'}).join('')+'</div>'
@@ -6315,7 +6428,7 @@ async function mkOne(e,r){
  var key=mkKey(r),aim=null;
  if(window.__aim&&__aim.items(e,r.ans).length){var got=null;await __aim.checkMany(e,[{key:key,ans:r.ans}],async function(k,a){got=a});if(!got)throw new Error('AI returned nothing');aim=got}
  var mm=window.__aim?__aim.merge(e,r.ans,aim||r.aim||null,r.tm,r.tp):e.qs.map(function(q,i){return mark(q,r.ans[i])});
- var upd={score:mm.reduce(function(t,y){return t+y.g},0),mm:mm.map(function(y){return y.g}),ai:'done',mkd:true,mkby:'ai',mkts:Date.now()};if(aim)upd.aim=aim;
+ var upd={score:Math.max(0,mm.reduce(function(t,y){return t+y.g},0)-(+r.pen||0)),mm:mm.map(function(y){return y.g}),ai:'done',mkd:true,mkby:'ai',mkts:Date.now()};if(aim)upd.aim=aim;
  await db.collection('results').doc(key).update(upd);Object.assign(r,upd)}
 async function mkAct(a,b){
  var e=exams.find(function(x){return x.id==S.mkx});if(!e)return;var st=mkState(e),rs=st.rs,r=rs[S.mki||0];S.mkErr='';S.mkMsg='';
@@ -6356,8 +6469,9 @@ document.addEventListener('click',function(e){
  else if(a=='cpl'){var li=document.getElementById('xt-link'),tx=li?li.value:tLink(),done=function(){b.textContent='Link copied'};
   if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(tx).then(done,function(){window.prompt('Copy this teacher link:',tx)});else{try{li.select();document.execCommand('copy');done()}catch(x){window.prompt('Copy this teacher link:',tx)}}}
  else if(a=='vt'){if(b.disabled)return;sess={role:'t',id:id,viewAs:true};isT=true;asStu=false;S={v:'home'};window.scrollTo(0,0);draw()}
+ else if(a=='rstS'){var sx=rawS.find(function(x){return x.id==id});if(sx&&confirm('Reset '+sx.name+'’s PIN? They will sign in with their name and then create a new PIN.')){db.collection('students').doc(id).update({pin:null,setPin:true}).then(function(){var o=students.find(function(x){return x.id==id});[o,sx].forEach(function(z){if(z){z.pin=null;z.setPin=true}});draw()})}}
  else if(a=='vs'){sess={role:'s',id:id,viewAs:true};isT=false;asStu=false;S={v:'home'};window.scrollTo(0,0);draw()}
- else if(a=='rst'){if(AV.arm=='r:'+id){AV.arm=null;db.collection('teachers').doc(id).update({pin:null,pending:true,claimTok:null}).then(function(){var t=teachers.find(function(x){return x.id==id});if(t){t.pin=null;t.pending=true;t.claimTok=null}draw()})}else{AV.arm='r:'+id;draw();setTimeout(function(){if(AV.arm=='r:'+id){AV.arm=null;if(sess&&sess.role=='a')draw()}},3000)}}
+ else if(a=='rst'){if(AV.arm=='r:'+id){AV.arm=null;db.collection('teachers').doc(id).update({pin:null,setPin:true,pending:true,claimTok:null}).then(function(){var t=teachers.find(function(x){return x.id==id}),r=rawT.find(function(x){return x.id==id});[t,r].forEach(function(o){if(o){o.pin=null;o.setPin=true;o.pending=true;o.claimTok=null}});draw()})}else{AV.arm='r:'+id;draw();setTimeout(function(){if(AV.arm=='r:'+id){AV.arm=null;if(sess&&sess.role=='a')draw()}},3000)}}
  else if(a=='delT'){if(AV.arm==id){AV.arm=null;db.collection('teachers').doc(id).delete().then(function(){teachers=teachers.filter(function(t){return t.id!=id});draw()})}else{AV.arm=id;draw();setTimeout(function(){if(AV.arm==id){AV.arm=null;if(sess&&sess.role=='a')draw()}},3000)}}
 });
 document.addEventListener('change',function(e){var t=e.target;
@@ -6395,8 +6509,8 @@ var apSeen={},apOpen=false,apLast='';
 function apItems(){
  if(!(typeof ready!=='undefined'&&ready)||!sess||sess.viewAs)return{k:null,l:[]};
  if(sess.role=='a')return{k:'t',l:rawT.filter(function(x){return x.approval=='pending'})};
- if(sess.role=='t'&&!asStu){var sb=(tch()||{}).subject;if(!sb)return{k:'s',l:[]};
-  return{k:'s',l:rawS.filter(function(x){if(x.reqSubs)return x.approval!='declined'&&x.reqSubs.indexOf(sb)>=0;return x.approval=='pending'&&(x.all||!(x.subjects||[]).length||(x.subjects||[]).indexOf(sb)>=0)})}}
+ if(sess.role=='t'&&!asStu){var tt=tch()||{},sbl=[tt.subject].concat(tt.more||[]).filter(Boolean),hasM=function(a){return (a||[]).some(function(z){return sbl.indexOf(z)>=0})};if(!sbl.length)return{k:'s',l:[]};
+  return{k:'s',l:rawS.filter(function(x){if(x.reqSubs)return x.approval!='declined'&&hasM(x.reqSubs);return x.approval=='pending'&&(x.all||!(x.subjects||[]).length||hasM(x.subjects))})}}
  return{k:null,l:[]}}
 function apCss(){if(document.getElementById('ap-css'))return;var c=document.createElement('style');c.id='ap-css';
  c.textContent='#ap-pop{position:fixed;inset:0;z-index:121;display:grid;place-items:center;padding:20px;background:rgba(12,24,16,.55);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}'
@@ -6420,7 +6534,7 @@ function apRender(){
   it.l.forEach(function(x){apSeen[x.id+':'+(x.reqAt||0)]=1});
   if(pill)pill.remove();
   var h='<div class="ap-b" role="dialog" aria-modal="true" aria-label="Approval requests"><div class="ap-h"><div class="ap-i" aria-hidden="true">!</div><div><h2>'+n+' new '+who+' request'+(n==1?'':'s')+'</h2><p>'+(it.k=='s'?'These students want to join your class. Approve them so they can sign in.':'These teachers want to join the school. Approve them so they can sign in.')+'</p></div></div><div class="ap-l">'
-   +it.l.map(function(x){var sub=it.k=='s'?esc(x.cls||'')+(x.cls?' · ':'')+(x.reqSubs?'Wants to join '+esc((tch()||{}).subject||''):x.all?'All subjects':esc((x.subjects||[]).join(', '))||'No subjects chosen'):esc(x.subject||'Choose the subject they teach, then approve');
+   +it.l.map(function(x){var sub=it.k=='s'?esc(x.cls||'')+(x.cls?' · ':'')+(x.reqSubs?'Wants to join '+esc(x.reqSubs.filter(function(z){var tt=tch()||{};return [tt.subject].concat(tt.more||[]).indexOf(z)>=0}).join(', ')):x.all?'All subjects':esc((x.subjects||[]).join(', '))||'No subjects chosen'):esc(x.subject||'Choose the subject they teach, then approve');
     return '<div class="ap-r">'+av(x.name)+'<div class="g"><b>'+esc(x.name)+'</b><span class="ap-s">'+sub+'</span>'+(it.k=='t'?'<select class="ap-sub" data-ap-sub="'+esc(x.id)+'" aria-label="Subject for '+esc(x.name)+'" style="margin-top:8px;width:100%"><option value="">Choose subject</option>'+(function(){var l=allSubs();if(x.subject&&l.indexOf(x.subject)<0)l=l.concat([x.subject]);return l.map(function(o){return '<option'+(o==x.subject?' selected':'')+'>'+esc(o)+'</option>'}).join('')})()+'</select>':'')+'</div><div class="ap-a"><button type="button" class="d sm" data-ap="no" data-k="'+it.k+'" data-id="'+esc(x.id)+'">Decline</button><button type="button" class="p sm" data-ap="ok" data-k="'+it.k+'" data-id="'+esc(x.id)+'">Approve</button></div></div>'}).join('')
    +'</div><button type="button" class="g ap-later" data-ap="later">Decide later</button></div>';
   if(!box){box=document.createElement('div');box.id='ap-pop';document.body.appendChild(box)}
@@ -6437,9 +6551,9 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
  var id=b.dataset.id,col=b.dataset.k=='s'?'students':'teachers',arr=b.dataset.k=='s'?rawS:rawT,st=a=='ok'?'ok':'declined',upd={approval:st,apAt:Date.now(),apBy:sess.id};
  if(st=='ok'&&b.dataset.k=='t'){var sl=document.querySelector('select[data-ap-sub="'+id+'"]'),sv=sl?sl.value:'';if(!sv){if(sl){sl.style.borderColor='#c0392b';sl.focus()}return}upd.subject=sv}
  var r0=arr.find(function(x){return x.id==id}),reqPath=false;
- if(b.dataset.k=='s'&&r0&&r0.reqSubs){reqPath=true;var sb0=(tch()||{}).subject,left=r0.reqSubs.filter(function(z){return z!=sb0});
+ if(b.dataset.k=='s'&&r0&&r0.reqSubs){reqPath=true;var tt0=tch()||{},mine0=[tt0.subject].concat(tt0.more||[]),left=r0.reqSubs.filter(function(z){return mine0.indexOf(z)<0});
   upd={reqSubs:left,apAt:Date.now(),apBy:sess.id};
-  if(st=='ok'){upd.subjects=Array.from(new Set((r0.subjects||[]).concat([sb0])));upd.approval='ok'}
+  if(st=='ok'){upd.subjects=Array.from(new Set((r0.subjects||[]).concat(r0.reqSubs.filter(function(z){return mine0.indexOf(z)>=0}))));upd.approval='ok'}
   else if(r0.approval=='pending'&&!left.length&&!(r0.subjects||[]).length)upd.approval='declined'}
  b.disabled=true;
  db.collection(col).doc(id).update(upd).then(function(){
@@ -6484,7 +6598,7 @@ function sdata(x){
  const e=exams.find(a=>a.id==x.exam);if(!e)return null;
  let mm;try{mm=(window.__aim&&window.__aim.merge)?window.__aim.merge(e,x.ans,x.aim||null,x.tm,x.tp):e.qs.map((q,i)=>mark(q,(x.ans||[])[i]))}catch(err){mm=e.qs.map((q,i)=>mark(q,(x.ans||[])[i]))}
  let st={};try{st=students.find(s=>s.id==x.sid)||{}}catch(err){}
- let tn='';try{tn=(isT&&!asStu)?tch().name:((teachers.find(t=>t.subject==e.subject)||{}).name||'')}catch(err){}
+ let tn='';try{tn=(isT&&!asStu)?tch().name:((teachers.find(t=>t.subject==e.subject||(t.more||[]).includes(e.subject))||{}).name||'')}catch(err){}
  return{e,mm,st,tn}}
 
 /* ---------- one student's marked paper ---------- */
@@ -6542,25 +6656,25 @@ function rowsOf(e){return results.filter(r=>r.exam==e.id&&!r.hold).sort((a,b)=>(
 async function buildClass(exs,who){
  const J=await lib(),doc=new J.jsPDF({unit:'pt',format:'a4'});
  const W=doc.internal.pageSize.getWidth(),H=doc.internal.pageSize.getHeight(),M=40;let y=M;
- let tn='',sb='';try{const t=tch();tn=t.name||'';sb=t.subject||''}catch(err){}
+ let tn='',sb='';try{if(sess&&sess.role=='a'){tn='Administrator';sb='All teachers'}else{const t=tch();tn=t.name||'';sb=t.subject||''}}catch(err){}
  doc.setFont('helvetica','bold');doc.setFontSize(9.5);doc.setTextColor.apply(doc,BLUE);doc.text('ADN ONLINE TUITION',M,y+9);
- doc.setFontSize(21);doc.setTextColor.apply(doc,INK);doc.text('Class Results',M,y+34);
+ doc.setFontSize(21);doc.setTextColor.apply(doc,INK);doc.text('Class Results'+(((typeof S!=='undefined'&&S.rcls)||'')?' - '+S.rcls:''),M,y+34);
  doc.setFont('helvetica','normal');doc.setFontSize(9.5);doc.setTextColor.apply(doc,MUT);doc.text(clean([tn,sb].filter(Boolean).join(' | ')),W-M,y+14,{align:'right'});doc.text(dateL(),W-M,y+28,{align:'right'});
  y+=44;doc.setDrawColor.apply(doc,BLUE);doc.setLineWidth(2);doc.line(M,y,W-M,y);y+=18;
  const list=exs.filter(e=>e);let any=false;
  list.forEach(e=>{
-  const rs=rowsOf(e),held=results.filter(r=>r.exam==e.id&&r.hold).length;
+  const cf=(typeof S!=='undefined'&&S.rcls)||'',rs=rowsOf(e).filter(r=>!cf||clsOf(r)==cf),held=results.filter(r=>r.exam==e.id&&r.hold).length;
   if(!rs.length&&!held)return;any=true;
   if(y>H-150){doc.addPage();y=M}
   doc.setFont('helvetica','bold');doc.setFontSize(13);doc.setTextColor.apply(doc,INK);doc.text(clean(e.title),M,y+12);y+=20;
   const pc=rs.map(pct),avg=pc.length?Math.round(pc.reduce((s,v)=>s+v,0)/pc.length):0;
   doc.setFont('helvetica','normal');doc.setFontSize(9.5);doc.setTextColor.apply(doc,MUT);
   doc.text(clean((e.subject?e.subject+'  |  ':'')+'Submitted: '+rs.length+'  |  Average: '+avg+'%  |  Highest: '+(pc.length?Math.max.apply(null,pc):0)+'%  |  Lowest: '+(pc.length?Math.min.apply(null,pc):0)+'%'+(held?'  |  Waiting for marking: '+held:'')),M,y+8);y+=14;
-  doc.autoTable({startY:y,margin:{left:M,right:M,bottom:44},head:[['#','Student','Adm no.','Score','%','Remark']],
-   body:rs.map((r,i)=>{let adm='';try{adm=(students.find(s=>s.id==r.sid)||{}).adm||''}catch(err){}return[i+1,clean(r.name),clean(adm),r.score+'/'+r.total,pct(r)+'%',clean(remark(pct(r)))]}),
+  doc.autoTable({startY:y,margin:{left:M,right:M,bottom:44},head:[['#','Student','Class','Adm no.','Score','%','Remark']],
+   body:rs.map((r,i)=>{let adm='';try{adm=(students.find(s=>s.id==r.sid)||{}).adm||''}catch(err){}return[i+1,clean(r.name),clean(clsOf(r)),clean(adm),r.score+'/'+r.total+(r.pen?' (-'+r.pen+')':''),pct(r)+'%',clean(remark(pct(r)))]}),
    styles:{font:'helvetica',fontSize:9.5,cellPadding:5,textColor:INK},headStyles:{fillColor:BLUE,textColor:255,fontStyle:'bold'},alternateRowStyles:{fillColor:[245,248,255]},
-   columnStyles:{0:{cellWidth:26,halign:'center'},3:{halign:'center'},4:{halign:'center',fontStyle:'bold'}},
-   didParseCell:h=>{if(h.section=='body'&&h.column.index==4){const v=parseInt(h.cell.raw,10);h.cell.styles.textColor=v>=70?OK:v>=40?[183,121,31]:BAD}}});
+   columnStyles:{0:{cellWidth:26,halign:'center'},4:{halign:'center'},5:{halign:'center',fontStyle:'bold'}},
+   didParseCell:h=>{if(h.section=='body'&&h.column.index==5){const v=parseInt(h.cell.raw,10);h.cell.styles.textColor=v>=70?OK:v>=40?[183,121,31]:BAD}}});
   y=doc.lastAutoTable.finalY+22});
  if(!any){doc.setFont('helvetica','normal');doc.setFontSize(11);doc.setTextColor.apply(doc,MUT);doc.text('No marked results yet.',M,y+12)}
  const n=doc.getNumberOfPages();
@@ -6628,7 +6742,7 @@ function mineRes(){let me=null;try{me=cur()}catch(e){}if(!me)return{me:null,rs:[
  return{me,rs:all.filter(r=>!r.hold).sort((a,b)=>(b.ts||0)-(a.ts||0)),held:all.filter(r=>r.hold).length}}
 function myCard(){const{me,rs,held}=mineRes();if(!me||(!rs.length&&!held))return'';
  const rows=rs.map(r=>{const e=exams.find(a=>a.id==r.exam)||{},p=pct(r),tn=p>=70?'hi':p>=40?'mid':'lo',w=r.ts?new Date(r.ts).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'}):'';
-  return`<div class="adr"><div class="g"><b>${E(e.title||r.title||'Exam')}</b><span class="ads">${E([r.subject||e.subject,w].filter(Boolean).join(' · '))} · ${E(remark(p))}</span></div><span class="adp t-${tn}">${p}%<small style="display:block;font-size:11px;font-weight:600;color:var(--mut)">${r.score}/${r.total}</small></span><button type="button" class="sm" data-adnpdf="${E(r.exam+'_'+r.sid)}">PDF</button></div>`}).join('');
+  return`<div class="adr"><div class="g"><b>${E(e.title||r.title||'Exam')}</b><span class="ads">${E([r.subject||e.subject,w].filter(Boolean).join(' · '))} · ${E(remark(p))}</span></div><span class="adp t-${tn}">${r.score}/${r.total}</span><button type="button" class="sm" data-adnpdf="${E(r.exam+'_'+r.sid)}">PDF</button></div>`}).join('');
  return`<div class="card" id="adn-myres"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h2 style="margin:0;font-size:20px">My results</h2>${rs.length?'<button type="button" class="sm" data-adnpdf="__mine">Download all (PDF)</button>':''}</div>${held?`<div class="mu" style="margin:0 0 6px">${held} exam${held==1?'':'s'} submitted, results will appear here once marked.</div>`:''}${rows||'<div class="mu">No marked results yet.</div>'}</div>`}
 try{const _s=sProg;sProg=function(){let h=_s.apply(this,arguments);
  try{const c=myCard();if(c){const k=h.indexOf('<div class="kp">'),i=k>=0?h.indexOf('<div class="card',k):-1;h=i>=0?h.slice(0,i)+c+h.slice(i):h+c;lib().catch(()=>{})}}catch(e){}return h}}catch(e){}
@@ -6650,7 +6764,27 @@ document.addEventListener('click',async ev=>{
  }catch(err){toast('Could not make the PDF. Check your internet and try again.')}
  busy(b,false)},true);
 
-window.__adnpdf={download,arm,buildStudent,buildClass,lib};
+
+/* ---------- sign-in sheet for the administrator ---------- */
+async function buildCreds(rows){
+ const J=await lib(),doc=new J.jsPDF({unit:'pt',format:'a4'});
+ const W=doc.internal.pageSize.getWidth(),H=doc.internal.pageSize.getHeight(),M=40;
+ const groups=[];rows.forEach(r=>{let g=groups.find(x=>x.k==r.kind);if(!g){g={k:r.kind,l:[]};groups.push(g)}g.l.push(r)});
+ groups.forEach((g,gi)=>{
+  if(gi)doc.addPage();let y=M;
+  doc.setFont('helvetica','bold');doc.setFontSize(9.5);doc.setTextColor.apply(doc,BLUE);doc.text('ADN ONLINE TUITION',M,y+9);
+  doc.setFontSize(21);doc.setTextColor.apply(doc,INK);doc.text('Sign-in sheet: '+clean(g.k),M,y+34);
+  doc.setFont('helvetica','normal');doc.setFontSize(9.5);doc.setTextColor.apply(doc,BAD);doc.text('CONFIDENTIAL. Give each person only their own PIN.',W-M,y+14,{align:'right'});doc.setTextColor.apply(doc,MUT);doc.text(dateL(),W-M,y+28,{align:'right'});
+  y+=44;doc.setDrawColor.apply(doc,BLUE);doc.setLineWidth(2);doc.line(M,y,W-M,y);y+=14;
+  doc.setFontSize(10);doc.setTextColor.apply(doc,INK);doc.text('Sign in with your full name and the PIN below.',M,y+10);y+=20;
+  doc.autoTable({startY:y,margin:{left:M,right:M,bottom:44},head:[['#','Full name',g.k=='Teachers'?'Subject':'Adm no.','PIN']],
+   body:g.l.map((r,i)=>[i+1,clean(r.name),clean(r.detail),r.pin]),
+   styles:{font:'helvetica',fontSize:11,cellPadding:6,textColor:INK},headStyles:{fillColor:BLUE,textColor:255,fontStyle:'bold'},alternateRowStyles:{fillColor:[245,248,255]},
+   columnStyles:{0:{cellWidth:28,halign:'center'},3:{font:'courier',fontStyle:'bold',halign:'center',cellWidth:80}}})});
+ const n=doc.getNumberOfPages();for(let i=1;i<=n;i++){doc.setPage(i);doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor.apply(doc,MUT);doc.text('ADN Online Tuition by Quo Vadis Youth Hub',M,H-24);doc.text('Page '+i+' of '+n,W-M,H-24,{align:'right'})}
+ return{blob:doc.output('blob'),name:'ADN sign-in sheet.pdf'}}
+
+window.__adnpdf={download,arm,buildStudent,buildClass,lib,creds:buildCreds};
 })();
 </script>
 
@@ -6666,55 +6800,421 @@ window.__adnpdf={download,arm,buildStudent,buildClass,lib};
 .f-b{background:#0c260e!important}.f-m{border-bottom-color:#0c260e!important}
 :is(#hb-fab,#hb-panel).live .hb-orb{--glow:rgba(120,200,100,.5)!important}
 </style>
-<script>/* ===== after creating an account: pick subjects (student) or the subject you teach (teacher) ===== */
+<script>/* ===== ADN Online Tuition school list: teachers and learners, one-click import for the administrator ===== */
+(function(){
+ const E=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const nn=x=>String(x||'').toLowerCase().replace(/\s+/g,' ').trim();
+ const TEACHERS=[['Esther Nyakundi','English'],['Stephen Gitari','Kiswahili'],['Samuel Ndegwa','Mathematics'],['James Githere','Biology'],['Simon Gichamba','Physics'],['Collins Githinji','Chemistry'],['John Kaburu','History',['CSL']],['Hope Ngari','CRE'],['Margaret Kamau','Business Studies'],['Mary Mujaw','Computer Studies'],['Hesbon Momanyi','Geography']];
+ const SUBJ=['English','Kiswahili','Mathematics','Biology','Physics','Chemistry','History','CSL','CRE','Business Studies','Computer Studies','Geography'];
+ const G11=['Sydney Irungu','Mercy Mwendwa','Adana Jane','Mahsud Abdi','Raycee Wanja','Fasiho Dube','Elizabeth Kamau','Edel Quinn','Tiffan Nyakio','Abdilatif Hassan','Waititu Peninah','Rose Nelius','Hellen Jane','Rose Juliet','Yahya Mohamed','Melissa Kareu','Waweru Anastacia','Lewis Kithinji','Esther Wairimu'];
+ const F4=['Joakim Wahome','Zipporah Kendo','Ianna Wakio','Graciah-Love','Lance Kihumba','Gift Kirathe','Eunice Ngigi','Cynricia Wanjiru','David Njoroge','Collins Mwaura','Ibrahim Barro','Abdiaziz Alio','Antony Micheal','Crystalbelle Amani','Michael Mutunga','Daniel Mathenge','Lea Wanjiru','Jade Njure','Clinton Otieno','Brizz Ngatia','Mexyl Macharia','Nicoleta Muthoni','Jovlyne Mariose','Victor Murigi','Tasha Wanja','Jacob Cech','Edith Marion','Maurice Waithaka'];
+ const CLS=[['Grade 11',G11],['Form 4',F4]];
+ const css=document.createElement('style');css.textContent=`
+#adn-imp{margin:0 0 16px}#adn-imp h2{margin:0 0 4px}#adn-imp .ai-r{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#adn-imp .ai-r span{padding:7px 12px;border-radius:999px;background:rgba(53,117,39,.1);color:var(--acc,#357527);font:700 13px inherit}
+#adn-imp .ai-p{height:8px;border-radius:99px;background:rgba(53,117,39,.15);overflow:hidden;margin:12px 0 4px}#adn-imp .ai-p i{display:block;height:100%;width:0;background:var(--acc,#357527);transition:width .2s}
+#ai-cr{position:fixed;inset:0;z-index:2147482000;display:grid;place-items:center;padding:16px;background:rgba(10,22,14,.62);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+#ai-cr .b{width:100%;max-width:640px;max-height:90vh;display:flex;flex-direction:column;padding:22px;border-radius:22px;background:var(--sf,#fff);color:var(--ink,#15291a);border:1px solid var(--line,#dfe8dc);box-shadow:0 30px 70px -20px rgba(0,0,0,.55)}
+#ai-cr h2{margin:0 0 6px;font-size:20px}#ai-cr p{margin:0 0 12px;font-size:14px;color:var(--mut,#5d6b5f)}
+#ai-cr .sc{overflow:auto;border:1px solid var(--line,#dfe8dc);border-radius:14px;margin-bottom:14px}
+#ai-cr table{width:100%;border-collapse:collapse;font-size:14px}#ai-cr th,#ai-cr td{padding:8px 12px;text-align:left;border-top:1px solid var(--line,#dfe8dc)}#ai-cr th{position:sticky;top:0;background:var(--sf,#fff);font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut,#5d6b5f);border-top:0}
+#ai-cr td.pn{font:700 15px/1 ui-monospace,Menlo,monospace;letter-spacing:.08em}#ai-cr tr.gh td{background:rgba(53,117,39,.08);font-weight:700;color:var(--acc,#357527)}
+#ai-cr .ac{display:flex;flex-wrap:wrap;gap:10px}#ai-cr .ac button{flex:1;min-width:140px;min-height:46px}`;
+ document.head.appendChild(css);
+ const have=(arr,name)=>arr.find(x=>nameKey(x.name)==nameKey(name)&&x.approval!='declined');
+ /* accounts made by the first version of this import (with PIN sheets) are moved to the new name sign-in */
+ const old=(x,t)=>x&&!x.setPin&&!x.pinSet&&(t||(x.all&&String(x.adm||'').indexOf('ADN-')==0));
+ let running=false,prog=null;
+ function counts(){let tNew=0,tUp=0,sNew=0,sUp=0,sAll=0,noPin=0;
+  TEACHERS.forEach(t=>{const x=have(rawT,t[0]);if(!x)tNew++;else if(old(x,true))tUp++});
+  CLS.forEach(c=>c[1].forEach(n=>{sAll++;const x=have(rawS,n);if(!x)sNew++;else if(old(x,false))sUp++}));
+  rawT.concat(rawS).forEach(x=>{if(x.setPin)noPin++});
+  return{tNew,tUp,sNew,sUp,sAll,noPin}}
+ function cardHTML(){const c=counts(),todo=c.tNew+c.tUp+c.sNew+c.sUp;
+  const lab=[c.tNew&&c.tNew+' teacher'+(c.tNew==1?'':'s'),c.sNew&&c.sNew+' learner'+(c.sNew==1?'':'s'),(c.tUp+c.sUp)&&'update '+(c.tUp+c.sUp)+' sign-in'+(c.tUp+c.sUp==1?'':'s')].filter(Boolean);
+  return `<div class="xp-card" id="adn-imp"><h2>ADN Online Tuition school list</h2><p class="mu" style="margin:0">${TEACHERS.length} teachers for ${SUBJ.length} subjects, and the ${G11.length+F4.length} learners in Grade 11 and Form 4. Everyone is added already approved. They sign in with their name (any order). The first time, their name is their PIN, then they create their own. Learners choose their own subjects inside their portal.</p>
+  <div class="ai-r"><span>${TEACHERS.length-c.tNew}/${TEACHERS.length} teachers added</span><span>${c.sAll-c.sNew}/${c.sAll} learners added</span>${c.noPin?`<span style="background:rgba(192,57,43,.1);color:#c0392b">${c.noPin} not yet on their own PIN</span>`:''}</div>
+  ${prog?`<div class="ai-p"><i style="width:${prog.pct}%"></i></div><div class="mu">${E(prog.txt)}</div>`
+   :!todo?'<div class="mu">Everyone on the list is already in the system.</div>'
+   :`<button type="button" class="p" data-adnimp="run">${E(lab[0].charAt(0).toUpperCase()+lab[0].slice(1)+(lab.length>1?' and '+lab.slice(1).join(' and '):''))}</button>`}</div>`}
+ function inject(){try{if(!sess||sess.role!='a')return;const h=document.querySelector('.xp-wrap .xp-head h1,.xp-wrap .ov-head h1');if(!h||!/^(Teachers|Students)$/i.test(h.textContent.trim()))return;
+  const o=document.getElementById('adn-imp');if(o){o.outerHTML=cardHTML();return}
+  const hd=h.closest('.xp-head,.ov-head');if(hd)hd.insertAdjacentHTML('afterend',cardHTML())}catch(e){}}
+ function setProg(n,t,txt){prog={pct:Math.round(n/t*100),txt};const c=document.getElementById('adn-imp');if(c)c.outerHTML=cardHTML()}
+ async function run(){
+  if(running)return;running=true;let n=0;const c0=counts(),total=(c0.tNew+c0.tUp+c0.sNew+c0.sUp)||1;setProg(0,total,'Starting...');
+  const put=(arr,r)=>{if(!arr.find(x=>x.id==r.id))arr.push(r)};
+  const upd=async(col,arr,x,u)=>{await db.collection(col).doc(x.id).update(u);Object.assign(x,u)};
+  try{
+   for(const t of TEACHERS){const[name,subject,more]=t,ex=have(rawT,name);
+    if(ex){if(!ex.subject)await upd('teachers',rawT,ex,Object.assign({subject},more?{more}:{}));
+     if(old(ex,true)){await upd('teachers',rawT,ex,{pin:null,setPin:true});n++;setProg(n,total,'Updated '+name)}continue}
+    const id='t_'+slug(name),rec=Object.assign({name,subject},more?{more}:{},{pin:null,setPin:true,approval:'ok',ts:Date.now()});
+    await db.collection('teachers').doc(id).set(rec);put(rawT,Object.assign({id},rec));n++;setProg(n,total,'Added '+name)}
+   teachers=rawT.filter(isOk);
+   let n0=0;rawS.forEach(x=>{const m=/^ADN-\d{4}-(\d+)$/.exec(x.adm||'');if(m)n0=Math.max(n0,+m[1])});
+   for(const[cls,list]of CLS)for(const name of list){
+    const ex=have(rawS,name);
+    if(ex){if(old(ex,false)){await upd('students',rawS,ex,{pin:null,setPin:true,all:false,subjects:[]});n++;setProg(n,total,'Updated '+name)}continue}
+    n0++;const adm='ADN-2026-'+String(n0).padStart(3,'0'),id='s_'+slug(adm);
+    const rec={name,adm,cls,subjects:[],pin:null,setPin:true,approval:'ok',ts:Date.now()};
+    await db.collection('students').doc(id).set(rec);put(rawS,Object.assign({id},rec));n++;setProg(n,total,'Added '+name)}
+   students=rawS.filter(isOk).map(allSub);
+  }catch(e){console.warn('import',e);prog=null;running=false;draw();alert('The import stopped part-way. Check your connection and press the button again to add the rest.');return}
+  prog=null;running=false;draw()}
+ document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-adnimp]');if(b){e.preventDefault();run()}});
+ try{const _d=draw;draw=function(){const r=_d.apply(this,arguments);inject();return r}}catch(e){}
+})();
+</script>
+
+<script>/* ===== inside the portal: after Create account, pick subjects, then wait for approval (portal stays locked) ===== */
 (function(){
  const E=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const PRE=['English','Kiswahili','Mathematics','Physics','Chemistry','Biology','French','German','Computer Studies'];
  const css=document.createElement('style');css.textContent=`
-#sp-pop{position:fixed;inset:0;z-index:130;display:grid;place-items:center;padding:20px;background:rgba(12,24,16,.55);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
-#sp-pop .sp-b{width:100%;max-width:460px;max-height:88vh;overflow:auto;padding:26px 24px 20px;border-radius:24px;background:var(--sf,#fff);color:var(--ink,#15291a);border:1px solid var(--line,#dfe8dc);box-shadow:0 30px 70px -20px rgba(0,0,0,.5)}
-#sp-pop h2{margin:0 0 6px;font-size:21px}#sp-pop p{margin:0 0 16px;font-size:14px;color:var(--mut,#5d6b5f);line-height:1.45}
+#sp-pop{position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;padding:20px;background:rgba(10,22,14,.62);-webkit-backdrop-filter:blur(14px) saturate(.9);backdrop-filter:blur(14px) saturate(.9)}
+#sp-pop .sp-b{width:100%;max-width:460px;max-height:88vh;overflow:auto;padding:28px 24px 22px;border-radius:24px;background:var(--sf,#fff);color:var(--ink,#15291a);border:1px solid var(--line,#dfe8dc);box-shadow:0 30px 70px -20px rgba(0,0,0,.55);animation:spIn .28s ease both}
+@keyframes spIn{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+#sp-pop h2{margin:0 0 6px;font-size:21px}#sp-pop p{margin:0 0 16px;font-size:14px;color:var(--mut,#5d6b5f);line-height:1.5}
 #sp-pop .sp-c{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
 #sp-pop .sp-c button{padding:10px 16px;border-radius:999px;border:1.5px solid var(--line,#dfe8dc);background:var(--sf,#fff);color:var(--ink,#15291a);font:600 14px inherit;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
 #sp-pop .sp-c button.on{background:var(--acc,#357527);border-color:var(--acc,#357527);color:var(--onacc,#fff)}
 #sp-pop label{display:block;font-size:13px;font-weight:600;margin:0 0 6px}
-#sp-pop input[type=text]{width:100%;margin-bottom:6px}
-#sp-pop select{width:100%;margin-bottom:12px}
+#sp-pop input[type=text]{width:100%;margin-bottom:6px}#sp-pop select{width:100%;margin-bottom:12px}
 #sp-pop .sp-e{min-height:18px;color:#c0392b;font-size:13px;margin:4px 0 8px}
-#sp-pop .sp-go{width:100%;min-height:50px}`;document.head.appendChild(css);
- function fin(kind,chosen){const L=(chosen||[]).join(', ');window.__xpPop&&window.__xpPop('Wait for approval',kind=='s'?'Your request was sent to the teachers of '+L+'. Please wait for their permission. You cannot open your portal until a subject teacher approves you. When you are approved, sign in with your full name and your PIN.':kind=='x'?'Your request was sent to the teachers of '+L+'. Please wait for their permission. Your subjects appear in your portal once they approve you.':'Your account is waiting for the administrator to approve it. You can sign in as soon as it is approved.','OK')}
-  /* a student who is signed in but has no subject yet is asked what they take */
- const asked={};
- try{const _d=draw;draw=function(){const r=_d.apply(this,arguments);
-  try{if(sess&&sess.role=='s'&&!sess.guest){const me=cur();if(me&&me.id!='_prev'&&!me.all&&!(me.subjects||[]).length&&!(me.reqSubs||[]).length&&!asked[me.id]&&!document.getElementById('sp-pop')){asked[me.id]=1;setTimeout(()=>window.__pickSubs('x',me.id),350)}}}catch(e){}
-  return r}}catch(e){}
- /* show which subject requests are still waiting */
- const note=()=>{try{const me=cur(),q=(me&&me.reqSubs)||[];return q.length?`<div class="card" style="border-color:var(--acc);margin-bottom:14px"><b>Waiting for approval</b><div class="mu" style="margin-top:4px">${E(q.join(', '))}. The subject teacher must approve you before you can see it.</div></div>`:''}catch(e){return''}};
- ['sExams','sProg'].forEach(n=>{try{const f=window[n]||eval(n);if(typeof f!='function')return;const w=function(){let h=f.apply(this,arguments);const c=note();if(c){const i=h.indexOf('</p>');h=i>=0?h.slice(0,i+4)+c+h.slice(i+4):c+h}return h};eval(n+'=w')}catch(e){}});
- window.__pickSubs=function(kind,id){
-  const stu=kind=='s'||kind=='x',col=stu?'students':'teachers',arr=stu?rawS:rawT;
-  let list=[];try{list=subjects().slice()}catch(e){}
-  if(kind=='t')PRE.forEach(x=>{if(list.indexOf(x)<0)list.push(x)});
-  if(stu&&!list.length){if(kind=='s')fin(kind,[]);return}
-  const old=document.getElementById('sp-pop');if(old)old.remove();
-  const m=document.createElement('div');m.id='sp-pop';
-  const picked=new Set();
+#sp-pop .sp-go{width:100%;min-height:50px}
+#sp-pop .sp-out{display:block;width:100%;margin-top:10px;background:none;border:0;color:var(--mut,#5d6b5f);font:600 14px inherit;cursor:pointer;padding:10px}
+#sp-pop .sp-ic{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;margin:0 0 14px;background:rgba(53,117,39,.12);color:var(--acc,#357527)}
+#sp-pop .sp-ic.pulse{animation:spP 2.2s ease-in-out infinite}@keyframes spP{50%{box-shadow:0 0 0 10px rgba(53,117,39,.1)}}
+#sp-pop .sp-lst{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}#sp-pop .sp-lst span{padding:6px 12px;border-radius:999px;background:rgba(53,117,39,.1);color:var(--acc,#357527);font:700 13px inherit}
+body.sp-lock #hb-fab,body.sp-lock #hb-talk,body.sp-lock #hb-panel,body.sp-lock #hb-cap,body.sp-lock #ap-pop,body.sp-lock #ap-pill{display:none!important}`;
+ document.head.appendChild(css);
+ const IC={clock:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',x:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg>'};
+ function list(kind){let l=[];try{l=subjects().slice()}catch(e){}if(kind=='t')PRE.forEach(x=>{if(l.indexOf(x)<0)l.push(x)});return l}
+ function mount(){let m=document.getElementById('sp-pop');if(!m){m=document.createElement('div');m.id='sp-pop';document.body.appendChild(m)}document.body.classList.add('sp-lock');return m}
+ function unmount(){const m=document.getElementById('sp-pop');if(m)m.remove();document.body.classList.remove('sp-lock')}
+ function out(m){const b=m.querySelector('.sp-out');if(b)b.onclick=()=>{unmount();try{signOut()}catch(e){}}}
+ /* subject picker. onDone runs after the choice is saved */
+ function picker(kind,id,onDone,lock){
+  const stu=kind!='t',col=stu?'students':'teachers',arr=stu?rawS:rawT,subs=list(kind);
+  const m=mount(),picked=new Set();
+  if(stu&&!subs.length){m.innerHTML=`<div class="sp-b" role="dialog" aria-modal="true"><div class="sp-ic">${IC.clock}</div><h2>No subjects yet</h2><p>No teacher has been approved yet, so there are no subjects to choose. Please come back later.</p>${lock?'<button type="button" class="sp-out">Sign out</button>':''}</div>`;out(m);if(!lock)setTimeout(unmount,0);return}
   m.innerHTML=stu
-   ?`<div class="sp-b" role="dialog" aria-modal="true"><h2>What subjects do you take?</h2><p>Tap every subject you take. Each subject's teacher must approve you before you can join it. You can ask for more later.</p><div class="sp-c">${list.map(x=>`<button type="button" data-sp="${E(x)}">${E(x)}</button>`).join('')}</div><div class="sp-e" id="sp-e" role="alert"></div><button type="button" class="p sp-go" id="sp-go">Continue</button></div>`
-   :`<div class="sp-b" role="dialog" aria-modal="true"><h2>What do you teach?</h2><p>Choose the subject or language you teach. The administrator confirms it when approving you.</p><label for="sp-s">Subject or language you teach</label><select id="sp-s" data-title="Choose your subject"><option value="">Choose subject</option>${list.map(x=>`<option>${E(x)}</option>`).join('')}<option value="__other">Other (type it in)</option></select><div id="sp-ow" hidden><label for="sp-o">Your subject</label><input id="sp-o" type="text" maxlength="40" placeholder="e.g. History" autocomplete="off"></div><div class="sp-e" id="sp-e" role="alert"></div><button type="button" class="p sp-go" id="sp-go">Continue</button></div>`;
-  document.body.appendChild(m);
+   ?`<div class="sp-b" role="dialog" aria-modal="true"><h2>What subjects do you take?</h2><p>${kind=='x'?'Tap every subject you take. Your portal connects to each subject\'s teacher straight away.':'Tap every subject you take. Each subject\'s teacher must approve you before you can join it.'}</p><div class="sp-c">${subs.map(x=>`<button type="button" data-sp="${E(x)}">${E(x)}</button>`).join('')}</div><div class="sp-e" id="sp-e" role="alert"></div><button type="button" class="p sp-go" id="sp-go">Continue</button>${lock?'<button type="button" class="sp-out">Sign out</button>':''}</div>`
+   :`<div class="sp-b" role="dialog" aria-modal="true"><h2>What do you teach?</h2><p>Choose the subject or language you teach. The administrator confirms it when approving you.</p><label for="sp-s">Subject or language you teach</label><select id="sp-s" data-title="Choose your subject"><option value="">Choose subject</option>${subs.map(x=>`<option>${E(x)}</option>`).join('')}<option value="__other">Other (type it in)</option></select><div id="sp-ow" hidden><label for="sp-o">Your subject</label><input id="sp-o" type="text" maxlength="40" placeholder="e.g. History" autocomplete="off"></div><div class="sp-e" id="sp-e" role="alert"></div><button type="button" class="p sp-go" id="sp-go">Continue</button>${lock?'<button type="button" class="sp-out">Sign out</button>':''}</div>`;
+  out(m);
   const er=t=>{m.querySelector('#sp-e').textContent=t};
-  m.addEventListener('click',e=>{const b=e.target.closest('[data-sp]');if(!b)return;const v=b.dataset.sp;if(picked.has(v)){picked.delete(v);b.classList.remove('on')}else{picked.add(v);b.classList.add('on')}er('')});
+  m.onclick=e=>{const b=e.target.closest('[data-sp]');if(!b)return;const v=b.dataset.sp;if(picked.has(v)){picked.delete(v);b.classList.remove('on')}else{picked.add(v);b.classList.add('on')}er('')};
   const sel=m.querySelector('#sp-s');if(sel)sel.addEventListener('change',()=>{const w=m.querySelector('#sp-ow');w.hidden=sel.value!='__other';if(!w.hidden)m.querySelector('#sp-o').focus();er('')});
   m.querySelector('#sp-go').onclick=async function(){
    let upd;
-   if(kind=='s'||kind=='x'){if(!picked.size)return er('Choose at least one subject.');upd={reqSubs:[...picked],reqAt:Date.now()}}
+   if(stu){if(!picked.size)return er('Choose at least one subject.');upd=kind=='x'?{subjects:[...picked]}:{reqSubs:[...picked],reqAt:Date.now()}}
    else{let v=sel.value;if(v=='__other')v=(m.querySelector('#sp-o').value||'').replace(/[<>&"]/g,'').replace(/\s+/g,' ').trim();if(!v)return er('Choose the subject you teach.');upd={subject:v}}
    this.disabled=true;
    try{await db.collection(col).doc(id).update(upd)}catch(x){this.disabled=false;return er('Could not save. Please try again.')}
-   const r=arr.find(x=>x.id==id);if(r)Object.assign(r,upd);
-   m.remove();try{window.__apCheck&&window.__apCheck()}catch(x){}try{draw()}catch(x){}fin(kind,upd.reqSubs)}};
+   const r=arr.find(x=>x.id==id);if(r)Object.assign(r,upd);const r2=(stu?students:teachers).find(x=>x.id==id);if(r2&&r2!==r)try{Object.assign(r2,upd)}catch(x){}
+   onDone(upd)}}
+ /* waiting / declined card */
+ function waitCard(rec,stu,declined){
+  const m=mount(),L=stu?(rec.reqSubs||[]):[];
+  m.innerHTML=declined
+   ?`<div class="sp-b" role="dialog" aria-modal="true"><div class="sp-ic">${IC.x}</div><h2>Request not approved</h2><p>${stu?'The teachers of the subjects you chose did not approve this request. Please speak to your teacher.':'The administrator did not approve this request. Please contact the school office.'}</p><button type="button" class="sp-out">Sign out</button></div>`
+   :`<div class="sp-b" role="dialog" aria-modal="true"><div class="sp-ic pulse">${IC.clock}</div><h2>Wait for approval</h2><p>${stu?'Your request was sent to the teachers of the subjects below. Please wait for their permission. You cannot open your portal until a subject teacher approves you.':'Your account is waiting for the administrator to approve it. You cannot open your portal until then.'} This page opens by itself once you are approved.</p>${stu?`<div class="sp-lst">${L.map(x=>`<span>${E(x)}</span>`).join('')}</div>`:''}<button type="button" class="sp-out">Sign out</button></div>`;
+  out(m)}
+ /* the gate: runs after every draw while a new account is waiting */
+ let key='';
+ function gate(){
+  if(!sess||!sess.pending){if(document.getElementById('sp-pop')&&key!='x'){unmount();key=''}return}
+  const stu=sess.role=='s',rec=(stu?rawS:rawT).find(x=>x.id==sess.id);
+  if(!rec)return;
+  if(rec.approval=='ok'||!rec.approval){sess.pending=false;try{ls.set('hx_sess',sess)}catch(e){}unmount();key='';draw();return}
+  const st=rec.approval=='declined'?'declined':(stu?((rec.reqSubs||[]).length?'wait':'pick'):(rec.subject?'wait':'pick'));
+  const k=st+'|'+(stu?(rec.reqSubs||[]).join(','):rec.subject||'');
+  if(k==key&&document.getElementById('sp-pop'))return;
+  key=k;
+  if(st=='pick')picker(stu?'s':'t',rec.id,()=>{key='';gate()},true);else waitCard(rec,stu,st=='declined')}
+ setInterval(()=>{try{gate()}catch(e){}},3000);
+
+ /* first sign-in: the name was the PIN, so ask for a new one */
+ function pinPopup(kind,rec){
+  const stu=kind=='s',col=stu?'students':'teachers',m=mount();key='x';
+  m.innerHTML=`<div class="sp-b" role="dialog" aria-modal="true"><h2>Create your new PIN</h2><p>Your name was your PIN for the first time. Choose a new PIN that only you know. Use at least 4 letters or numbers.</p><label for="np-1">New PIN</label><input id="np-1" type="password" maxlength="40" autocomplete="new-password" style="width:100%;margin-bottom:10px"><label for="np-2">Confirm new PIN</label><input id="np-2" type="password" maxlength="40" autocomplete="new-password" style="width:100%;margin-bottom:6px"><div class="sp-e" id="sp-e" role="alert"></div><button type="button" class="p sp-go" id="sp-go">Save my PIN</button><button type="button" class="sp-out">Sign out</button></div>`;
+  out(m);const er=t=>{m.querySelector('#sp-e').textContent=t};setTimeout(()=>{const i=m.querySelector('#np-1');if(i)i.focus()},50);
+  m.querySelector('#sp-go').onclick=async function(){
+   const a=m.querySelector('#np-1').value,b=m.querySelector('#np-2').value;
+   if(a.length<4)return er('Your PIN must be at least 4 characters.');
+   if(a!==b)return er('The two PINs do not match.');
+   if(nameKey(a)==nameKey(rec.name))return er('Choose a PIN that is different from your name.');
+   this.disabled=true;let h;try{h=await hp(a);await db.collection(col).doc(rec.id).update({pin:h,setPin:false,pinSet:true})}catch(x){this.disabled=false;return er('Could not save. Please try again.')}
+   [rawS,rawT,students,teachers].forEach(arr=>{const o=arr.find(x=>x.id==rec.id);if(o)try{o.pin=h;o.setPin=false;o.pinSet=true}catch(x){}});
+   unmount();key='';try{draw()}catch(x){}}}
+ /* a signed-in student who has no subject yet is asked what they take (inside the portal) */
+ const asked={};
+ function ask(){try{if(sess&&!sess.guest&&!sess.viewAs&&!sess.pending&&(sess.role=='s'||sess.role=='t')&&!document.getElementById('sp-pop')){const rc=(sess.role=='s'?rawS:rawT).find(x=>x.id==sess.id);if(rc&&rc.setPin){pinPopup(sess.role,rc);return}}
+  if(sess&&sess.role=='s'&&!sess.guest&&!sess.pending){const me=cur();if(me&&me.id!='_prev'&&!me.all&&!(me.subjects||[]).length&&!(me.reqSubs||[]).length&&!asked[me.id]&&!document.getElementById('sp-pop')){asked[me.id]=1;key='x';setTimeout(()=>picker('x',me.id,u=>{unmount();key='';try{draw()}catch(e){}waitNote(u.subjects)},false),350)}}}catch(e){}}
+ function waitNote(L){window.__xpPop&&window.__xpPop('Subjects added','You are connected to '+L.join(', ')+'. Your teachers can now see you, and their exams appear in your portal.','OK')}
+ try{const _d=draw;draw=function(){const r=_d.apply(this,arguments);try{gate();ask()}catch(e){}return r}}catch(e){}
+ /* banner for subject requests still waiting */
+ const note=()=>{try{const me=cur(),q=(me&&me.reqSubs)||[];return q.length&&!(sess&&sess.pending)?`<div class="card" style="border-color:var(--acc);margin-bottom:14px"><b>Waiting for approval</b><div class="mu" style="margin-top:4px">${E(q.join(', '))}. The subject teacher must approve you before you can see it.</div></div>`:''}catch(e){return''}};
+ ['sExams','sProg'].forEach(n=>{try{const f=window[n]||eval(n);if(typeof f!='function')return;const w=function(){let h=f.apply(this,arguments);const c=note();if(c){const i=h.indexOf('</p>');h=i>=0?h.slice(0,i+4)+c+h.slice(i+4):c+h}return h};eval(n+'=w')}catch(e){}});
+ window.__pickSubs=function(){};
+ gate();
 })();
 </script>
 
+<script>try{const _so=signOut;signOut=function(){try{window.__sbAuth&&window.__sbAuth.clear()}catch(e){}return _so.apply(this,arguments)}}catch(e){}</script>
+<script>/* ===== demo exam notice: shown before a demo exam starts ===== */
+(function(){
+ window.addEventListener('click',function(ev){
+  var b=ev.target.closest&&ev.target.closest('[data-a="begin"]');
+  if(!b)return;
+  var e;try{e=S&&S.e}catch(x){return}
+  if(!e||e.demo!==true||S.demoOk)return;
+  ev.stopImmediatePropagation();ev.preventDefault();
+  if(document.getElementById('demo-pop'))return;
+  var m=document.createElement('div');m.id='demo-pop';
+  m.style.cssText='position:fixed;inset:0;z-index:2147483001;display:grid;place-items:center;padding:20px;background:rgba(10,22,14,.66);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)';
+  var mins=e.mins||20;
+  m.innerHTML='<div role="dialog" aria-modal="true" aria-labelledby="demo-t" style="width:100%;max-width:460px;max-height:90vh;overflow:auto;padding:26px 22px 20px;border-radius:22px;background:var(--sf,#fff);color:var(--ink,#15291a);border:1px solid var(--line,#dfe8dc);box-shadow:0 30px 70px -20px rgba(0,0,0,.55)">'
+   +'<h2 id="demo-t" style="margin:0 0 10px;font-size:21px">This is demo data</h2>'
+   +'<p style="margin:0 0 12px;font-size:14px;line-height:1.5;color:var(--mut,#5d6b5f)">This exam is only a demo to show you how the system works. Your answers will not count as a real exam.</p>'
+   +'<ul style="margin:0 0 16px;padding-left:20px;font-size:14px;line-height:1.55">'
+   +'<li><b>Do not leave this page.</b> Switching tabs or apps, splitting the screen or pasting will be detected as cheating.</li>'
+   +'<li>You have <b>'+mins+' minutes</b>. The timer starts when you press the button below.</li>'
+   +'<li>If a question looks wrong or incorrect, ask your teacher using the Student helper chatbot (bottom right). For now, your teacher is <b>all teachers</b>: every teacher will see your message.</li></ul>'
+   +'<button type="button" id="demo-go" class="p" style="width:100%;min-height:50px">I understand, start the exam</button>'
+   +'<button type="button" id="demo-no" style="display:block;width:100%;margin-top:8px;background:none;border:0;color:var(--mut,#5d6b5f);font:600 14px inherit;cursor:pointer;padding:10px">Go back</button></div>';
+  document.body.appendChild(m);
+  var go=m.querySelector('#demo-go');try{go.focus()}catch(x){}
+  m.querySelector('#demo-no').onclick=function(){m.remove()};
+  go.onclick=function(){S.demoOk=true;m.remove();if(b.isConnected)b.click();else{try{begin()}catch(x){}}};
+ },true);
+})();
+</script>
+<script id="adn-v2">/* ===== ADN v2: passages, edit questions (with AI), student My results, admin Watch ===== */
+(function(){
+var css=document.createElement('style');css.textContent=`
+.psg{margin:0 0 12px;border:1px solid var(--line);border-radius:14px;background:var(--sf);padding:2px 14px}
+.psg summary{cursor:pointer;font-weight:700;padding:10px 0;list-style:none}.psg summary::-webkit-details-marker{display:none}
+.psgt{white-space:pre-wrap;line-height:1.65;max-height:55vh;overflow:auto;padding:2px 0 12px;font-size:15px}
+.psgb{margin:10px 0;border:1px dashed var(--line);border-radius:12px;padding:2px 12px}.psgb summary{cursor:pointer;font-weight:700;padding:10px 0}
+.psgb textarea{width:100%;min-height:140px}
+.eqx textarea,.eqx input[type=text],.eqx select{width:100%}
+.eqx .eqg{display:grid;grid-template-columns:1fr 1fr;gap:10px}@media(max-width:560px){.eqx .eqg{grid-template-columns:1fr}}
+.eqx .eqo{display:grid;grid-template-columns:28px 1fr;gap:8px;align-items:center;margin-top:6px}
+.eqx .eqp{border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px}
+.eqx .eqp.off{opacity:.55}
+.mr-c{margin-bottom:12px}.mr-top{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.mr-top .g{flex:1;min-width:180px}
+.mr-ring{position:relative;width:84px;height:84px;flex:none}.mr-ring svg{display:block}.mr-ring b{position:absolute;inset:0;display:grid;place-items:center;font-size:19px}
+.mr-ring .t{fill:none;stroke:var(--line);stroke-width:8}.mr-ring .v{fill:none;stroke:var(--acc);stroke-width:8;stroke-linecap:round}
+.mr-ring.lo .v{stroke:#d64545}.mr-ring.mid .v{stroke:#d9a21b}.mr-ring.hi .v{stroke:#2f9e5e}
+.mr-sc{font-weight:700;margin-top:2px}
+.mr-qs{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.mr-q{display:inline-flex;gap:6px;align-items:baseline;padding:5px 9px;border-radius:10px;border:1px solid var(--line);font-size:12.5px}
+.mr-q em{font-style:normal;font-weight:700}.mr-q.full{border-color:#2f9e5e;color:#2f9e5e}.mr-q.part{border-color:#d9a21b;color:#b98310}.mr-q.zero{border-color:#d64545;color:#d64545}
+.mr-wait{display:flex;gap:12px;align-items:center}.mr-dot{width:12px;height:12px;border-radius:50%;background:var(--acc);animation:mrp 1.2s infinite;flex:none}
+@keyframes mrp{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1.1)}}
+.mr-sum{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:0 0 14px}.mr-sum div{border:1px solid var(--line);border-radius:14px;padding:12px;text-align:center;background:var(--sf)}.mr-sum b{display:block;font-size:22px}.mr-sum small{color:var(--mut)}
+`;document.head.appendChild(css);
+
+/* ---------- reading passage shown above a question ---------- */
+window.psg=function(q,i,e){try{if(!q||!q.pg)return'';var p=e&&e.qs&&e.qs[i-1],same=!!(p&&p.pg===q.pg);
+ return'<details class="psg"'+(same?'':' open')+'><summary>📖 '+esc(q.pt||'Read the passage')+(same?' (same passage as the question before)':'')+'</summary><div class="psgt">'+esc(q.pg)+'</div></details>'}catch(x){return''}};
+/* passage box in the New exam builder */
+document.addEventListener('input',function(ev){var t=ev.target;if(!t||!t.dataset||t.dataset.pgi==null||S.v!='build')return;var q=S.d.qs[+t.dataset.pgi];if(q)q.pg=t.value},true);
+document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-pgsame]');if(!b||S.v!='build')return;ev.preventDefault();ev.stopPropagation();
+ var i=+b.dataset.pgsame,q=S.d.qs[i],p=S.d.qs[i-1];if(q&&p){q.pg=p.pg||'';q.pt=p.pt||''}var y=scrollY;draw();scrollTo(0,y)},true);
+
+/* ---------- Edit questions on an existing exam ---------- */
+var MODEL='qwen/qwen3.8-27b';
+var F=function(){S.f=S.f||{};return S.f};
+var exOf=function(){return exams.find(function(x){return x.id==S.xid})};
+var typeOf=function(q){return q.o?'Multiple choice':q.ac?'Number answer':q.k?'Written':'Question'};
+var oneLine=function(s,n){s=String(s||'').replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n)+'…':s};
+function genCards(f){return (f.gen||[]).map(function(g,i){var q=g.q;
+ return'<div class="eqp"><label class="nxh" style="display:flex;gap:10px;align-items:flex-start;margin:0"><input type="checkbox" data-eqsel="'+i+'"'+(g.sel?' checked':'')+' style="width:18px;height:18px;flex:none;margin-top:3px"><span><b>'+typeOf(q)+' · '+qMax(q)+' mark'+(qMax(q)==1?'':'s')+'</b><br><span style="white-space:pre-wrap">'+esc(q.q)+'</span>'
+  +(q.o?q.o.map(function(o,j){return'<br>'+(j===q.c?'✓ ':'&nbsp;&nbsp;&nbsp;')+String.fromCharCode(65+j)+'. '+esc(o)}).join(''):'')
+  +(q.k?'<br><span class="mu">'+q.k.map(function(p){return p.m+' mark: '+esc(p.x)}).join(' · ')+'</span>':'')+'</span></label></div>'}).join('')}
+function localStr(ms){var d=new Date(ms),p=function(n){return String(n).padStart(2,'0')};return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes())}
+function schedCards(e){var pn=e.pen!=null?+e.pen:1,pm=e.penMax!=null?+e.penMax:5,lob=e.lobby!=null?+e.lobby:20;
+ return'<div class="card"><h2 style="margin:0 0 4px;font-size:18px">Start time</h2><p class="mu" style="margin:0 0 10px">'+(e.start?'Everyone starts together at <b>'+new Date(e.start).toLocaleString([],{weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})+'</b>. The exam room opens '+lob+' minutes earlier so students can get ready.':'No start time set. Students can start whenever they open the exam.')+'</p>'
+  +'<div class="eqg"><div><label style="margin-top:0">Exam starts at</label><input type="datetime-local" data-eqsch="1" value="'+(e.start?localStr(e.start):'')+'"></div><div><label style="margin-top:0">Room opens early by</label><select data-eqlob="1">'+[10,15,20,30,45,60].map(function(n){return'<option value="'+n+'"'+(lob==n?' selected':'')+'>'+n+' minutes</option>'}).join('')+'</select></div></div>'
+  +(e.start?'<button class="g" data-eq="clrsch" style="margin-top:10px">Remove start time</button>':'')+'</div>'
+  +'<div class="card"><h2 style="margin:0 0 4px;font-size:18px">Cheating penalty</h2><p class="mu" style="margin:0 0 10px">Each time the system detects cheating, marks are taken off. Set marks to 0 to switch this off.</p>'
+  +'<div class="eqg"><div><label style="margin-top:0">Marks off for each warning</label><input type="text" inputmode="numeric" data-eqpen="1" value="'+pn+'"></div><div><label style="margin-top:0">Most marks that can be taken off</label><input type="text" inputmode="numeric" data-eqpmax="1" value="'+pm+'"></div></div></div>'}
+function eqV(){
+ var e=exOf();if(!e)return'<p class="mu">Exam not found.</p><button data-a="home">Back</button>';
+ var f=F(),nres=results.filter(function(r){return r.exam==e.id}).length,tot=e.qs.reduce(function(s,q){return s+qMax(q)},0),hasW=e.qs.some(function(q){return !!q.k});
+ var list=e.qs.map(function(q,i){var armed=f.arm===i;
+  return'<div class="card q"><div class="row" style="align-items:flex-start;gap:10px"><div class="g" style="flex:1;min-width:0"><span class="n">Question '+(i+1)+' · '+typeOf(q)+' · '+qMax(q)+' mark'+(qMax(q)==1?'':'s')+(q.pg?' · has passage':'')+'</span><p style="white-space:pre-wrap;margin:6px 0 0">'+esc(oneLine(q.q,260))+'</p></div>'
+  +'<button class="sm d" data-eq="rm" data-i="'+i+'"'+(nres?' disabled title="Students already submitted this exam"':'')+'>'+(armed?'Tap again to remove':'Remove')+'</button></div></div>'}).join('');
+ var man=f.mt||'mc';
+ var opts=[0,1,2,3].map(function(j){var o=(f.mo||[])[j]||'';return'<div class="eqo"><input type="radio" name="eqc" data-eqc="'+j+'"'+(f.mc===j?' checked':'')+' aria-label="Correct answer '+String.fromCharCode(65+j)+'"><input type="text" data-eqo="'+j+'" value="'+esc(o)+'" placeholder="Option '+String.fromCharCode(65+j)+'"></div>'}).join('');
+ return'<div class="eqx"><button class="g" data-eqback="'+esc(e.id)+'" style="margin-bottom:8px">← Back to exams</button><h1>Edit questions</h1><p class="sub">'+esc(e.title)+' · '+e.qs.length+' question'+(e.qs.length==1?'':'s')+' · '+tot+' marks</p>'
+  +(f.msg?'<div class="card" style="border-color:var(--acc)" role="status">'+esc(f.msg)+'</div>':'')+(f.err?'<div class="xp-bad" role="alert" style="margin-bottom:12px">'+esc(f.err)+'</div>':'')
+  +(nres?'<div class="card"><b>'+nres+' student paper'+(nres==1?'':'s')+' already submitted.</b><div class="mu" style="margin-top:4px">You can add new questions at the end. Removing is switched off so that marks already given stay correct. Students who already submitted will not have answered new questions.</div></div>':'')
+  +'<div class="card"><label class="nxh" style="display:flex;gap:10px;align-items:center;margin:0"><input type="checkbox" data-eqinst="1"'+(e.instant===true?' checked':'')+(hasW?' disabled':'')+' style="width:18px;height:18px"><span><b>Show students their marks straight after they submit</b>'+(hasW?'<br><span class="mu">Only for exams with multiple-choice and number questions. This exam has written questions, so you mark and release them yourself.</span>':'<br><span class="mu">Marks appear at once and no marking is needed.</span>')+'</span></label></div>'
+  +schedCards(e)+'<h2 style="margin:16px 0 10px;font-size:18px">Questions in this exam</h2>'+list
+  +'<div class="card"><h2 style="margin:0 0 4px;font-size:18px">Add questions with AI</h2><p class="mu" style="margin:0 0 10px">Say what you want. You read the questions first and choose which ones to add.</p>'
+  +'<label style="margin-top:0">What should the questions be about?</label><textarea data-eqf="topic" rows="3" placeholder="e.g. Five questions on the passage about the village drought. Or: photosynthesis for Form 3">'+esc(f.topic||'')+'</textarea>'
+  +'<div class="eqg"><div><label>How many</label><select data-eqf="n">'+[1,2,3,4,5,6,8,10].map(function(n){return'<option'+((f.n||5)==n?' selected':'')+'>'+n+'</option>'}).join('')+'</select></div>'
+  +'<div><label>Type</label><select data-eqf="type"><option value="mc"'+((f.type||'mc')=='mc'?' selected':'')+'>Multiple choice</option><option value="w"'+(f.type=='w'?' selected':'')+'>Written, with marking points</option><option value="mix"'+(f.type=='mix'?' selected':'')+'>A mix of both</option></select></div></div>'
+  +'<label class="nxh" style="display:flex;gap:10px;align-items:center;margin:12px 0"><input type="checkbox" data-eqf="wp"'+(f.wp?' checked':'')+' style="width:18px;height:18px"><span>Write a short reading passage first and base the questions on it</span></label>'
+  +'<button class="p" data-eq="ai"'+(f.busy?' disabled':'')+'>'+(f.busy?'Writing…':'Write with AI')+'</button>'
+  +(f.gen&&f.gen.length?'<div style="margin-top:14px"><b>Draft questions. Check them, then add the ones you want.</b>'+genCards(f)+'<div class="row" style="margin-top:12px"><button class="p" data-eq="addsel">Add selected to exam</button><button class="g" data-eq="clrgen">Discard</button></div></div>':'')+'</div>'
+  +'<div class="card"><h2 style="margin:0 0 10px;font-size:18px">Add a question yourself</h2>'
+  +'<div class="eqg"><div><label style="margin-top:0">Type</label><select data-eqf="mt"><option value="mc"'+(man=='mc'?' selected':'')+'>Multiple choice</option><option value="w"'+(man=='w'?' selected':'')+'>Written</option></select></div><div><label style="margin-top:0">Marks</label><input type="text" inputmode="numeric" data-eqf="mm" value="'+esc(f.mm||'1')+'"></div></div>'
+  +'<label>Question</label><textarea data-eqf="mq" rows="3">'+esc(f.mq||'')+'</textarea>'
+  +(man=='mc'?'<label>Answer options. Tick the correct one.</label>'+opts:'<label>Model answer</label><textarea data-eqf="ma" rows="3">'+esc(f.ma||'')+'</textarea><label>Marking points, one per line (1 mark each)</label><textarea data-eqf="mp" rows="4" placeholder="e.g. They help to keep the peace in the community">'+esc(f.mp||'')+'</textarea>')
+  +'<details class="psgb"'+(f.pg?' open':'')+'><summary>'+(f.pg?'Passage added':'+ Add a reading passage (optional)')+'</summary><textarea data-eqf="pg" placeholder="Paste the passage students must read for this question">'+esc(f.pg||'')+'</textarea>'+(e.qs.length&&e.qs[e.qs.length-1].pg?'<button type="button" class="sm" data-eq="lastpg">Use the passage from the last question</button>':'')+'</details>'
+  +'<button class="p" data-eq="addman" style="margin-top:12px">Add question</button></div></div>'}
+var _th=tHome;tHome=function(){if(S.v=='eq')return eqV();var h=_th.apply(this,arguments);
+ try{h=h.replace(/(data-a="vq" data-id="([^"]+)">Questions<\/button>)/g,'$1<button class="sm" data-eqgo="$2">Edit questions</button>');
+  h=h.replace(/<div class="row"><button data-a="res" data-id="([^"]+)">Results<\/button><\/div>/,'<div class="row"><button data-a="res" data-id="$1">Results</button><button data-eqgo="$1">Edit questions</button></div>')}catch(x){}return h};
+function kwOf(s){var st={that:1,this:1,with:1,from:1,they:1,have:1,their:1,were:1,will:1,into:1,which:1,there:1,them:1,than:1,then:1};
+ return String(s).toLowerCase().replace(/[^a-z0-9' ]/g,' ').split(/\s+/).filter(function(x){return x.length>3&&!st[x]}).slice(0,5).map(function(x){return x.length>6?x.slice(0,-2):x})}
+async function saveQs(e,qs,msg){var f=F();try{await db.collection('exams').doc(e.id).update({qs:qs});e.qs=qs;f.msg=msg;f.err=''}catch(x){f.err='Could not save. Please try again.';f.msg=''}draw()}
+function toExamQ(x,pg){if(!x||!String(x.q||'').trim())return null;var t=String(x.type||'').toLowerCase(),q;
+ if(t=='mc'||Array.isArray(x.options)){var o=(x.options||[]).map(function(s){return String(s).trim()}).filter(Boolean).slice(0,6);if(o.length<2)return null;
+  var c=Math.max(0,Math.min(o.length-1,parseInt(x.correct,10)||0));
+  q={q:String(x.q).trim(),t:'mc',o:o,c:c,mx:Math.max(1,Math.min(20,parseInt(x.marks,10)||1)),mo:String(x.explanation||x.model_answer||'').trim()}}
+ else{var k=(Array.isArray(x.points)?x.points:[]).map(function(p){return{m:Math.max(1,Math.min(20,parseInt(p&&p.marks,10)||1)),w:(Array.isArray(p&&p.keywords)?p.keywords:[]).map(function(s){return String(s).toLowerCase().replace(/[^a-z0-9' ]/g,' ').replace(/\s+/g,' ').trim()}).filter(Boolean),x:String(p&&p.explanation||'').trim()}}).filter(function(p){return p.w.length});
+  if(!k.length)return null;k.forEach(function(p){if(!p.x)p.x=p.w[0]});
+  q={q:String(x.q).trim(),t:'w',mo:String(x.model_answer||'').trim()||'See the marking points.',k:k}}
+ if(pg&&pg.text){q.pg=pg.text;q.pt=pg.title||''}return q}
+async function callAI(sys,user){var key=window.__examKey?window.__examKey():'',ac=new AbortController(),tm=setTimeout(function(){ac.abort()},90000);
+ try{var r=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',signal:ac.signal,headers:{'content-type':'application/json',authorization:'Bearer '+key},
+   body:JSON.stringify({model:MODEL,temperature:.4,reasoning_effort:'low',include_reasoning:false,max_completion_tokens:6000,response_format:{type:'json_object'},messages:[{role:'system',content:sys},{role:'user',content:user}]})});
+  if(!r.ok)throw new Error(r.status==429?'The AI is busy. Wait a minute and try again.':(r.status==401||r.status==403)?'The AI key was not accepted, so I cannot write questions right now.':r.status==413?'That is too much at once. Ask for fewer questions.':'The AI could not answer (error '+r.status+'). Please try again.');
+  var j=await r.json(),t=(j.choices&&j.choices[0]&&j.choices[0].message.content)||'';try{return JSON.parse(t)}catch(x){return JSON.parse((t.match(/\{[\s\S]*\}/)||[''])[0])}
+ }catch(e){if(e.name=='AbortError')throw new Error('That took too long. Ask for fewer questions.');if(e.name=='TypeError')throw new Error('Could not reach the AI. Check your internet and try again.');if(e.name=='SyntaxError')throw new Error('The AI gave an unreadable answer. Please try again.');throw e}
+ finally{clearTimeout(tm)}}
+var SYS=function(subject){return'You write exam questions for a Kenyan secondary school (Grade 10 and Form 3). Subject: '+subject+'. Reply with ONLY a JSON object: {"passage":{"title":"short title","text":"the passage"} or null,"questions":[...]}. A multiple-choice question is {"type":"mc","q":"question","options":["A text","B text","C text","D text"],"correct":0,"marks":1,"explanation":"why the answer is right"} where correct is the 0-based index of the right option and exactly one option is right. A written question is {"type":"w","q":"question","marks":3,"model_answer":"full answer","points":[{"marks":1,"keywords":["lowercase stems a correct answer would contain"],"explanation":"what this point says"}]} where the point marks add up to the question marks and each point has 2 to 5 keyword stems. Make every question clear, correct and suitable for the level. Only set a passage when asked to; when you do, write it in full (150 to 350 words) and make the questions depend on it. Do not repeat questions the exam already has.'};
+document.addEventListener('click',async function(ev){
+ var go=ev.target.closest&&ev.target.closest('[data-eqgo]');if(go){ev.preventDefault();ev.stopPropagation();S={v:'eq',xid:go.dataset.eqgo,f:{}};document.body.classList.remove('menu-open');draw();window.scrollTo(0,0);return}
+ var bk=ev.target.closest&&ev.target.closest('[data-eqback]');if(bk&&S.v=='eq'){ev.preventDefault();ev.stopPropagation();S={v:'qview',xid:bk.dataset.eqback};draw();window.scrollTo(0,0);return}
+ var b=ev.target.closest&&ev.target.closest('[data-eq]');if(!b||S.v!='eq'||b.disabled)return;ev.preventDefault();ev.stopPropagation();
+ var a=b.dataset.eq,e=exOf(),f=F();if(!e)return;f.msg='';f.err='';
+ if(a=='rm'){var i=+b.dataset.i;if(results.some(function(r){return r.exam==e.id})){f.err='Students already submitted this exam, so questions cannot be removed.';return draw()}
+  if(e.qs.length<2){f.err='An exam needs at least one question.';return draw()}
+  if(f.arm!==i){f.arm=i;draw();setTimeout(function(){if(S.v=='eq'&&F().arm===i){F().arm=null;draw()}},3500);return}
+  f.arm=null;return saveQs(e,e.qs.filter(function(_,j){return j!==i}),'Question '+(i+1)+' removed.')}
+ if(a=='clrsch'){try{await db.collection('exams').doc(e.id).update({start:0,lobby:0});e.start=0;e.lobby=0;f.msg='Start time removed.'}catch(x){f.err='Could not save.'}return draw()}
+ if(a=='clrgen'){f.gen=[];return draw()}
+ if(a=='lastpg'){var lq=e.qs[e.qs.length-1];f.pg=lq&&lq.pg||'';f.pt=lq&&lq.pt||'';return draw()}
+ if(a=='addsel'){var pick=(f.gen||[]).filter(function(g){return g.sel}).map(function(g){return g.q});if(!pick.length){f.err='Tick at least one question to add.';return draw()}
+  f.gen=[];return saveQs(e,e.qs.concat(pick),pick.length+' question'+(pick.length==1?'':'s')+' added.')}
+ if(a=='ai'){if(String(f.topic||'').trim().length<4){f.err='Tell the AI what the questions should be about.';return draw()}
+  f.busy=true;f.gen=[];draw();
+  try{var n=+(f.n||5),ty=f.type||'mc',ask='Write '+n+' '+(ty=='mc'?'multiple-choice':ty=='w'?'written':'(a mix of multiple-choice and written)')+' question'+(n==1?'':'s')+'. Topic or instructions from the teacher: '+f.topic.trim()+'. '+(f.wp?'First write a reading passage and base the questions on it.':'Do not write a passage; set "passage" to null.')+'\nQuestions already in the exam (do not repeat): '+JSON.stringify(e.qs.slice(0,30).map(function(q){return oneLine(q.q,80)}));
+   var o=await callAI(SYS(e.subject||tch().subject||'General'),ask),pg=o&&o.passage&&o.passage.text?{text:String(o.passage.text).trim(),title:String(o.passage.title||'').trim()}:null;
+   if(!f.wp)pg=null;
+   var qs=(Array.isArray(o.questions)?o.questions:[]).map(function(x){return toExamQ(x,pg)}).filter(Boolean);
+   if(!qs.length)throw new Error('The AI did not give usable questions. Try again with a clearer topic.');
+   f.gen=qs.map(function(q){return{q:q,sel:true}})}catch(x){f.err=x.message||'Something went wrong. Please try again.'}
+  f.busy=false;return draw()}
+ if(a=='addman'){var q=String(f.mq||'').trim(),mk=Math.max(1,Math.min(20,parseInt(f.mm,10)||1)),pgt=String(f.pg||'').trim(),nq;
+  if(!q){f.err='Type the question first.';return draw()}
+  if((f.mt||'mc')=='mc'){var raw=(f.mo||[]),o=[],c=-1;[0,1,2,3].forEach(function(j){var s=String(raw[j]||'').trim();if(s){o.push(s);if(f.mc===j)c=o.length-1}});
+   if(o.length<2){f.err='Add at least two answer options.';return draw()}if(c<0){f.err='Tick the correct option.';return draw()}
+   nq={q:q,t:'mc',o:o,c:c,mx:mk,mo:String(f.ma||'').trim()}}
+  else{var lines=String(f.mp||'').split('\n').map(function(s){return s.trim()}).filter(Boolean);if(!lines.length){f.err='Write at least one marking point.';return draw()}
+   nq={q:q,t:'w',mo:String(f.ma||'').trim()||'See the marking points.',k:lines.map(function(s){var w=kwOf(s);return{m:1,w:w.length?w:[s.toLowerCase().slice(0,12)],x:s}})}}
+  if(pgt){nq.pg=pgt;nq.pt=String(f.pt||'')}
+  f.mq='';f.mo=[];f.mc=undefined;f.ma='';f.mp='';f.pg='';f.pt='';return saveQs(e,e.qs.concat([nq]),'Question added.')}
+},true);
+document.addEventListener('change',async function(ev){var t=ev.target;if(!t||!t.dataset||S.v!='eq')return;var f=F();
+ if(t.dataset.eqinst){var e=exOf();if(!e)return;try{await db.collection('exams').doc(e.id).update({instant:t.checked});e.instant=t.checked;f.msg=t.checked?'Students will see their marks straight after they submit.':'Students will see marks after you release them.'}catch(x){f.err='Could not save that setting.';t.checked=!t.checked}return draw()}
+ if(t.dataset.eqsch!=null||t.dataset.eqlob!=null||t.dataset.eqpen!=null||t.dataset.eqpmax!=null){var e2=exOf();if(!e2)return;
+  var gv=function(sel){var el=document.querySelector(sel);return el?el.value:''},up={};
+  var sv=gv('[data-eqsch]');if(sv){var ms=new Date(sv).getTime();if(isNaN(ms)){f.err='That date and time is not valid.';return draw()}up.start=ms;up.lobby=Math.max(0,parseInt(gv('[data-eqlob]'),10)||20)}
+  up.pen=Math.max(0,Math.min(20,parseInt(gv('[data-eqpen]'),10)||0));up.penMax=Math.max(0,Math.min(100,parseInt(gv('[data-eqpmax]'),10)||0));
+  try{await db.collection('exams').doc(e2.id).update(up);Object.assign(e2,up);f.msg='Saved.';f.err=''}catch(x){f.err='Could not save.'}return draw()}
+ if(t.dataset.eqsel!=null){var g=(f.gen||[])[+t.dataset.eqsel];if(g)g.sel=t.checked;return}
+ if(t.dataset.eqc!=null){f.mc=+t.dataset.eqc;return}
+ if(t.dataset.eqf=='mt'){f.mt=t.value;return draw()}
+ if(t.dataset.eqf){f[t.dataset.eqf]=t.type=='checkbox'?t.checked:t.value}},true);
+document.addEventListener('input',function(ev){var t=ev.target;if(!t||!t.dataset||S.v!='eq')return;var f=F();
+ if(t.dataset.eqo!=null){f.mo=f.mo||[];f.mo[+t.dataset.eqo]=t.value;return}
+ if(t.dataset.eqf&&t.dataset.eqf!='mt'&&t.type!='checkbox'&&t.tagName!='SELECT')f[t.dataset.eqf]=t.value},true);
+
+/* ---------- Student: My results (live) ---------- */
+var MR={};
+var tone=function(p){return p>=70?'hi':p>=40?'mid':'lo'};
+var lab=function(p){return p>=80?'Excellent work':p>=65?'Good work':p>=50?'Fair, keep practising':p>=35?'Needs more practice':'Needs a lot of support'};
+function myRes(){var me=cur();if(!me)return{me:null,rs:[]};
+ return{me:me,rs:results.filter(function(r){return r.sid==me.id&&exams.some(function(e){return e.id==r.exam})}).sort(function(a,b){return(b.ts||0)-(a.ts||0)})}}
+function myresV(){var m=myRes();if(!m.me)return'<div class="card" style="text-align:center"><p>We could not find your account.</p><button class="p" data-a="out">Sign in again</button></div>';
+ var rs=m.rs,done=rs.filter(function(r){return !r.hold}),held=rs.length-done.length,pc=function(r){return r.total?Math.round(r.score/r.total*100):0};
+ var avg=done.length?Math.round(done.reduce(function(t,r){return t+pc(r)},0)/done.length):null,best=done.length?Math.max.apply(null,done.map(pc)):null,C=2*Math.PI*34;
+ var cards=rs.map(function(r){var e=exams.find(function(x){return x.id==r.exam})||{qs:[]},when=r.ts?new Date(r.ts).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'}):'';
+  if(r.hold)return'<div class="card mr-c mr-wait"><span class="mr-dot" aria-hidden="true"></span><div><b>'+esc(e.title||r.title||'Exam')+'</b><div class="mu">Submitted '+esc(when)+'. Waiting for your teacher to mark it. This page updates by itself.</div></div></div>';
+  var p=pc(r),chips=(r.mm&&r.mm.length&&e.qs.length)?'<div class="mr-qs" aria-label="Marks per question">'+e.qs.map(function(q,j){var g=+r.mm[j]||0,mx=qMax(q),c=g>=mx?'full':g>0?'part':'zero';return'<span class="mr-q '+c+'" title="Question '+(j+1)+'"><b>Q'+(j+1)+'</b><em>'+g+'/'+mx+'</em></span>'}).join('')+'</div>':'';
+  return'<div class="card mr-c"><div class="mr-top"><div class="mr-ring '+tone(p)+'"><svg viewBox="0 0 80 80" width="84" height="84" aria-hidden="true"><circle cx="40" cy="40" r="34" class="t"/><circle cx="40" cy="40" r="34" class="v" stroke-dasharray="'+C.toFixed(1)+'" stroke-dashoffset="'+(C*(1-p/100)).toFixed(1)+'" transform="rotate(-90 40 40)"/></svg><b style="font-size:17px">'+r.score+'/'+r.total+'</b></div>'
+   +'<div class="g"><b>'+esc(e.title||r.title||'Exam')+'</b><div class="mu">'+esc([r.subject||e.subject,when].filter(Boolean).join(' · '))+'</div><div class="mr-sc">'+r.score+' out of '+r.total+' · '+lab(p)+'</div>'+(r.pen?'<div class="mu" style="color:#d64545">Cheating penalty: −'+r.pen+' mark'+(r.pen==1?'':'s')+'</div>':'')+'</div>'
+   +'<button type="button" class="sm" data-adnpdf="'+esc(r.exam+'_'+r.sid)+'">Download PDF</button></div>'+chips+'</div>'}).join('');
+ return'<h1>My results <span class="lv">Live</span>'+(m.me.cls?' <span class="pill" style="font-size:12px;vertical-align:middle">'+esc(m.me.cls)+'</span>':'')+'</h1><p class="sub">Your marks show here as soon as they are ready. You can download each result as a PDF.</p>'
+  +'<div class="mr-sum"><div><b>'+(done.length?done.reduce(function(t,r){return t+r.score},0)+'/'+done.reduce(function(t,r){return t+r.total},0):'–')+'</b><small>Total marks</small></div><div><b>'+(done.length?(function(){var b=done.slice().sort(function(a,c){return pc(c)-pc(a)})[0];return b.score+'/'+b.total})():'–')+'</b><small>Best score</small></div><div><b>'+done.length+'</b><small>Marked'+(held?' · '+held+' waiting':'')+'</small></div></div>'
+  +(done.length?'<div style="margin:0 0 12px"><button type="button" class="p" data-adnpdf="__mine">Download all my results (PDF)</button></div>':'')
+  +(cards||'<div class="card" style="text-align:center"><p class="mu">No exams submitted yet. After you finish an exam, it will appear here.</p></div>')}
+var _sp=sProg;sProg=function(){if(S.v=='myres')return myresV();return _sp.apply(this,arguments)};
+var _nv=nav;nav=function(){var h=_nv.apply(this,arguments);
+ try{if(isT&&!asStu)return h;var b='<button class="nav'+(S.v=='myres'?' on':'')+'" data-sres="1">'+ic('res')+'My results</button>';
+  var r=h.replace(/(data-a="home"[^>]*>[\s\S]*?<\/button>)/,'$1'+b);return r}catch(x){return h}};
+document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-sres]');if(!b)return;ev.preventDefault();ev.stopPropagation();
+ S={v:'myres'};MR.sig=undefined;MR.held=null;document.body.classList.remove('menu-open');draw();window.scrollTo(0,0)},true);
+setInterval(function(){try{if(typeof S==='undefined'||S.v!='myres'||(isT&&!asStu))return;var m=myRes();if(!m.me)return;
+ var sig=m.rs.map(function(r){return r.exam+':'+(r.hold?1:0)+':'+r.score+':'+(r.mm?r.mm.join(','):'')}).join('|');
+ if(MR.sig===undefined){MR.sig=sig;MR.held={};m.rs.forEach(function(r){MR.held[r.exam]=!!r.hold});return}
+ if(sig===MR.sig)return;
+ m.rs.forEach(function(r){if(MR.held&&MR.held[r.exam]&&!r.hold){try{toast('Your result is ready: '+r.score+' out of '+r.total)}catch(x){}}});
+ MR.held={};m.rs.forEach(function(r){MR.held[r.exam]=!!r.hold});MR.sig=sig;draw()}catch(x){}},1500);
+
+/* ---------- Admin: Watch all teachers ---------- */
+document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-adwatch]');if(!b)return;ev.preventDefault();ev.stopPropagation();
+ sess={role:'t',id:'_dev',dev:true,viewAs:true};isT=true;asStu=false;S={v:'wlist'};document.body.classList.remove('menu-open');window.scrollTo(0,0);draw()},true);
+})();
+</script>
+<script id="adn-v3">/* ===== ADN v3: class labels in results, scheduled exam start with early lobby, cheating mark penalty ===== */
+(function(){
+var css=document.createElement('style');css.textContent=`
+.rcl{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}.rcl button{border:1px solid var(--line);border-radius:999px;padding:8px 14px;background:var(--sf);color:var(--ink);font-weight:650;cursor:pointer;font-size:14px}
+.rcl button small{opacity:.7;margin-left:4px}.rcl button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.sch-big{font-size:clamp(40px,12vw,64px);font-weight:800;letter-spacing:.02em;margin:10px 0 0;font-variant-numeric:tabular-nums}
+.sch-room{text-align:center;padding:30px 18px}.sch-room h1{margin:0 0 8px}
+`;document.head.appendChild(css);
+
+/* ---------- class helpers ---------- */
+window.clsOf=function(x){try{var s=students.find(function(z){return z.id==x.sid});return(s&&s.cls)||x.cls||'—'}catch(e){return'—'}};
+window.clsTag=function(x){var c=clsOf(x);return c&&c!='—'?'<span class="pill" style="margin-left:6px;font-size:11px">'+esc(c)+'</span>':''};
+window.clsChips=function(cl,all){if(!cl||cl.length<2)return'';var cu=S.rcls||'';
+ var mk=function(v,l,n){return'<button type="button" data-rcls="'+esc(v)+'" class="'+(cu===v?'on':'')+'" aria-pressed="'+(cu===v)+'">'+esc(l)+'<small>'+n+'</small></button>'};
+ return'<div class="rcl" role="group" aria-label="Filter by class">'+mk('','All classes',all.length)+cl.map(function(c){return mk(c,c,all.filter(function(x){return clsOf(x)==c}).length)}).join('')+'</div>'};
+document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-rcls]');if(!b)return;ev.preventDefault();ev.stopPropagation();
+ S.rcls=b.dataset.rcls||'';var y=scrollY;draw();scrollTo(0,y)},true);
+
+/* ---------- scheduled start, early lobby ---------- */
+var fmt=function(ms){return new Date(ms).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})};
+var fmtD=function(ms){return new Date(ms).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'})};
+var cd=function(ms){var s=Math.max(0,Math.ceil(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s%3600/60);return(h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s%60).padStart(2,'0')};
+var room=function(t,b,back){return'<div id="bw"><div class="card sch-room" role="status"><h1>'+t+'</h1>'+b+(back?'<div class="row" style="justify-content:center;margin-top:16px"><button class="g" data-a="exams">Back to exams</button></div>':'')+'</div></div>'};
+var penOf=function(e){var p=e.pen!=null?+e.pen:1,m=e.penMax!=null?+e.penMax:5;return{p:p,m:m}};
+var _bv=briefV;briefV=function(){var e=S.e,h=_bv.apply(this,arguments);if(!e)return h;
+ try{var pn=penOf(e);if(pn.p>0&&pn.m>0)h=h.replace('<div class="acts">','<div class="note" style="margin:12px 0 0">Cheating warning: each time the system detects cheating, '+pn.p+' mark'+(pn.p==1?'':'s')+' will be taken off your score, up to '+pn.m+' mark'+(pn.m==1?'':'s')+' in total.</div><div class="acts">')}catch(x){}
+ if(!e.start||(isT&&asStu))return h;
+ var now=Date.now(),open=e.start-(e.lobby!=null?+e.lobby:20)*6e4,end=e.mins?e.start+e.mins*6e4:0;
+ if(end&&now>=end)return room('This exam has closed','<p>It started at <b>'+fmt(e.start)+'</b> and has finished.</p>',true);
+ if(now<open)return room('Not open yet','<p>'+esc(e.title)+'</p><p>The exam room opens at <b>'+fmt(open)+'</b> and the exam starts at <b>'+fmt(e.start)+'</b> ('+fmtD(e.start)+').</p><div class="sch-big" id="sch-cd" data-t="'+open+'">'+cd(open-now)+'</div><p class="mu">Opens in</p>',true);
+ if(S.ready&&now<e.start)return room('You are in the waiting room','<p>'+esc(e.title)+'</p><p>The exam starts for everyone at <b>'+fmt(e.start)+'</b>. Stay on this page and do not switch tabs.</p><div class="sch-big" id="sch-cd" data-t="'+e.start+'">'+cd(e.start-now)+'</div><p class="mu">Starts in</p>',false);
+ if(now<e.start)h=h.replace('data-a="begin">Begin exam','data-a="begin">I am ready, wait for the start').replace('<div class="acts">','<div class="note" style="margin:12px 0 0">The exam starts for everyone at <b>'+fmt(e.start)+'</b>. Press the button when you are ready and wait on the next screen.</div><div class="acts">');
+ else if(end)h=h.replace('<div class="acts">','<div class="note" style="margin:12px 0 0">The exam started at <b>'+fmt(e.start)+'</b>. It ends for everyone at <b>'+fmt(end)+'</b>.</div><div class="acts">');
+ return h};
+window.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-a="begin"]');
+ if(!b||S.v!='brief'||!S.e||!S.e.start||(isT&&asStu)||Date.now()>=S.e.start)return;
+ ev.stopImmediatePropagation();ev.preventDefault();try{document.documentElement.requestFullscreen().catch(function(){})}catch(x){}S.ready=true;draw()},true);
+setInterval(function(){try{if(S.v!='brief'||!S.e||!S.e.start||(isT&&asStu))return;var e=S.e,now=Date.now(),el=document.getElementById('sch-cd');
+ if(el){var t=+el.dataset.t;if(now>=t){if(S.ready&&now>=e.start){begin();return}draw();return}el.textContent=cd(t-now);return}
+ if(S.ready&&now>=e.start)begin()}catch(x){}},250);
+})();
+</script>
 </body></html>
